@@ -168,7 +168,7 @@ final class LiveForumTest extends TestCase
 
         $active = (string)$board->value("SELECT cache FROM {p}datacache WHERE title='plugins'");
         self::assertStringContainsString('"minos"', $active, 'active in MyBB\'s plugin cache');
-        foreach (['minos_pending', 'minos_log'] as $table) {
+        foreach (['minos_pending', 'minos_log', 'minos_reports', 'minos_withdrawals', 'minos_relayed'] as $table) {
             self::assertNotNull($board->row('SELECT COUNT(*) AS n FROM {p}' . $table), $table . ' exists');
         }
         self::assertSame(1, (int)$board->value("SELECT enabled FROM {p}tasks WHERE file='minos'"), 'the task is on');
@@ -884,6 +884,111 @@ final class LiveForumTest extends TestCase
     }
 
     /**
+     * Shared rules R1–R7 through MyBB's own pages: a moderator's decisions in the ModCP's queue,
+     * in the inline tools (`moderation.php`) and on `editpost.php` are reported once each,
+     * an author's deletion of their own post is not; the consent switched on and off in the
+     * ACP's settings form; the texts at the review (the mock's stand-in for it); the key kept
+     * while they are there; one text withdrawn with the button of the plugin's page.
+     */
+    public function testAModeratorsDecisionsAreReportedAndTheConsentIsWithdrawn(): void
+    {
+        $board = self::$board;
+        $admin = $board->admin();
+        $author = $board->login(self::AUTHOR, self::$passwords[self::AUTHOR]);
+        $tid = $board->thread($admin, 'Wątek zgłoszeń werdyktów', 'Pierwszy post administratora.')['tid'];
+        $before = (int)$board->value('SELECT COALESCE(MAX(rid), 0) FROM {p}minos_reports');
+        $reports = static function () use ($board, $before): array {
+            $statement = $board->pdo()->prepare('SELECT * FROM ' . Live::PREFIX . 'minos_reports WHERE rid>? ORDER BY rid');
+            $statement->execute([$before]);
+            return $statement->fetchAll();
+        };
+        $review = static function (): array {
+            $file = Live::env('MINOS_MOCK_DATA_DIR') . '/relayed.json';
+            return is_file($file) ? (array)json_decode((string)file_get_contents($file), true) : [];
+        };
+        $gid = (int)$board->value("SELECT gid FROM {p}settinggroups WHERE name='minos'");
+        $save = function (array $values, array $secrets = []) use ($admin, $gid): string {
+            $form = $admin->get('admin/index.php?module=config-settings&action=change&gid=' . $gid);
+            return html_entity_decode($admin->post('admin/index.php?module=config-settings&action=change', [
+                'my_post_key' => Browser::postKey($form), 'gid' => $gid, 'upsetting' => $values, 'minos_secret_input' => $secrets,
+            ]), ENT_QUOTES, 'UTF-8');
+        };
+        $inline = function (string $action, int $pid) use ($board, $admin, $tid): void {
+            $page = $admin->get('showthread.php?tid=' . $tid);
+            $admin->post('moderation.php', ['action' => $action, 'tid' => $tid, 'modtype' => 'inlinepost', 'inlinetype' => 'thread',
+                'posts' => (string)$pid, 'my_post_key' => Browser::postKey($page), 'url' => 'index.php']);
+        };
+        $delete = function (Browser $as, int $pid): void {
+            $page = $as->get('editpost.php?pid=' . $pid);
+            $as->post('editpost.php', ['action' => 'deletepost', 'pid' => $pid, 'delete' => 1, 'my_post_key' => Browser::postKey($page)]);
+        };
+
+        // Without the consent: four decisions, one way each, and one that is none.
+        $restored = $board->reply($author, $tid, 'Niesłusznie zablokowana [minos:blokuj] [minos:kategoria=spam]');
+        $hidden = $board->reply($author, $tid, 'Przepuszczona, ukrywana przez moderatora.');
+        $deleted = $board->reply($author, $tid, 'Przepuszczona, usuwana na stałe.');
+        $edited = $board->reply($author, $tid, 'Przepuszczona, usuwana ze strony edycji.');
+        $own = $board->reply($author, $tid, 'Przepuszczona, usuwana przez autora.');
+        $board->deliver();
+        $this->approveInModcp($restored);
+        $admin->cookie('inlinemod_thread' . $tid, '|' . $hidden . '|'); // the selection, as MyBB's script keeps it
+        $inline('multisoftdeleteposts', $hidden);
+        $inline('do_multideleteposts', $deleted);
+        $delete($admin, $edited);
+        $delete($author, $own);
+        self::assertSame([-1, null, -1, -1], [(int)$board->post($hidden)['visible'], $board->post($deleted),
+            (int)$board->post($edited)['visible'], (int)$board->post($own)['visible']], 'the guard: MyBB carried them out');
+        self::assertSame([
+            ['mybb:' . $restored, 'zablokowane', 'spam', 'bezpieczne'], ['mybb:' . $hidden, 'bezpieczne', '', 'zablokowane'],
+            ['mybb:' . $deleted, 'bezpieczne', '', 'zablokowane'], ['mybb:' . $edited, 'bezpieczne', '', 'zablokowane'],
+        ], array_map(static function (array $report): array {
+            return [$report['item_id'], $report['from_label'], $report['from_category'], $report['to_label']];
+        }, $reports()));
+        $board->task('minos');
+        self::assertSame(['sent'], array_values(array_unique(array_column($reports(), 'status'))), 'counted by the mock');
+        self::assertSame([], $review(), 'no text left the forum');
+
+        // With it, switched on in the ACP's form.
+        $form = html_entity_decode($admin->get('admin/index.php?module=config-settings&action=change&gid=' . $gid), ENT_QUOTES, 'UTF-8');
+        self::assertStringContainsString('dołączany jest TEKST POSTU', $form, 'the form says what is sent');
+        $save(['minos_report_consent' => '1']);
+        $texts = [];
+        foreach (['Pierwszy tekst — żółć ąę [minos:blokuj]', 'Drugi tekst [minos:blokuj]'] as $text) {
+            $pid = $board->reply($author, $tid, $text);
+            $texts['mybb:' . $pid] = $text;
+        }
+        $board->deliver();
+        foreach (array_keys($texts) as $item) {
+            $this->approveInModcp((int)substr($item, strlen('mybb:')));
+        }
+        $board->task('minos');
+        self::assertSame($texts, $review(), 'the texts as they were assessed');
+        self::assertSame(['', ''], array_column(array_slice($reports(), -2), 'assessed_text'), 'and not kept');
+
+        // One of them withdrawn with the button of the plugin's page.
+        $page = $admin->get('admin/index.php?module=tools-minos');
+        $rid = (int)array_slice($reports(), -2)[0]['rid'];
+        self::assertStringContainsString('name="minos_withdraw" value="' . $rid . '"', $page);
+        $admin->post('admin/index.php?module=tools-minos', ['minos_withdraw' => $rid, 'my_post_key' => 'zly-token']);
+        self::assertSame(0, (int)$board->value('SELECT COUNT(*) FROM {p}minos_withdrawals'), 'a wrong token withdraws nothing');
+        $admin->post('admin/index.php?module=tools-minos', ['minos_withdraw' => $rid, 'my_post_key' => Browser::postKey($page)]);
+        $board->task('minos');
+        self::assertSame(array_slice($texts, 1), $review());
+
+        // The key stays while the other is there; the consent switched off empties the review.
+        $page = $save([], ['minos_api_key' => 'wgb2b_inny_klucz_testowy_0000000']);
+        self::assertStringContainsString('Nie zmieniono klucza API', $page);
+        self::assertSame($board->mockConfig()->key, (string)$board->value("SELECT value FROM {p}settings WHERE name='minos_api_key'"));
+        $save(['minos_report_consent' => '0']);
+        self::assertCount(1, $review(), 'the task sends the withdrawal');
+        $board->task('minos');
+        self::assertSame([[], 0], [$review(), (int)$board->value('SELECT COUNT(*) FROM {p}minos_relayed')]);
+        self::assertSame(0, (int)$board->value("SELECT COUNT(*) FROM {p}minos_withdrawals WHERE status<>'done'"));
+        self::assertSame(0, (int)$board->value("SELECT COUNT(*) FROM {p}minos_log WHERE event='error' AND code IN ('report', 'withdraw')"));
+        $save(['minos_report_consent' => '1']); // for the uninstall
+    }
+
+    /**
      * Switched off ("Włączona = nie") and deactivated: the webhook answers `404` and applies
      * nothing; deactivated, a new post is not held and nothing is sent.
      */
@@ -926,8 +1031,12 @@ final class LiveForumTest extends TestCase
         self::assertGreaterThan(0, $rows);
         $confirm = $board->acp('module=config-plugins&action=deactivate&uninstall=1&plugin=minos');
         self::assertStringContainsString('Czy usunąć także tabele wtyczki', html_entity_decode($confirm, ENT_QUOTES, 'UTF-8'));
-        $board->admin()->post('admin/index.php?module=config-plugins&action=deactivate&uninstall=1&plugin=minos',
+        self::assertSame(1, (int)$board->value("SELECT enabled FROM {p}tasks WHERE file='minos'"), 'asking changes nothing');
+        // The gateway is away: the uninstall goes on, and MyBB's own message says what is left.
+        $board->settings(['minos_gateway_url' => 'http://127.0.0.1:9']);
+        $page = $board->admin()->post('admin/index.php?module=config-plugins&action=deactivate&uninstall=1&plugin=minos',
             ['my_post_key' => Browser::postKey($confirm), 'no' => 'No']);
+        self::assertStringContainsString('UWAGA: brama nie potwierdziła wycofania zgody', html_entity_decode($page, ENT_QUOTES, 'UTF-8'));
         self::assertSame(0, (int)$board->value("SELECT COUNT(*) FROM {p}settinggroups WHERE name='minos'"), 'settings removed');
         self::assertSame(0, (int)$board->value("SELECT COUNT(*) FROM {p}tasks WHERE file='minos'"), 'task removed');
         self::assertSame($rows, (int)$board->value('SELECT COUNT(*) FROM {p}minos_pending'), '"No" keeps the rows');
