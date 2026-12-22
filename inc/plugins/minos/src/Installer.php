@@ -163,7 +163,9 @@ final class Installer
      */
     public function deactivate(?int $now = null): void
     {
-        $uninstalling = (int)$this->platform->input('uninstall') === 1;
+        // As `plugins.php` reads it: `get_input('uninstall') == 1`, where an array is ''.
+        $uninstall = $this->platform->input('uninstall');
+        $uninstalling = is_scalar($uninstall) && $uninstall == 1;
         if ($uninstalling && $this->platform->requestMethod() !== 'post') {
             return;
         }

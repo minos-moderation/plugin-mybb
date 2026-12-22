@@ -736,6 +736,16 @@ final class WithdrawalTest extends ReportTestCase
         self::assertNull($this->forum->platform()->state(Installer::LEAVING));
     }
 
+    /** MyBB reads an array as no `uninstall`, and deactivates the plugin: so does the plugin. */
+    public function testAnArrayInPlaceOfTheUninstallQuestionIsADeactivation(): void
+    {
+        $this->relayedText();
+        $this->forum->mybb->input = ['uninstall' => ['1']];
+        minos_deactivate();
+        self::assertSame('0', (string)$this->task()['enabled']);
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals());
+    }
+
     public function testUninstallingAPluginThatNeverHadAKeySendsNothing(): void
     {
         $this->forum->set(['minos_api_key' => '']);
