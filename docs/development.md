@@ -442,7 +442,7 @@ A8, `Task::DECIDED_RETENTION_S`).
 The rules every Minos plugin shares are client-php's `docs/plugin-behaviour.md`; the
 entries above say how this plugin carries them out. As its rule D1 asks, this table maps
 every identifier to the code and the tests that implement it, to `odstępstwo: …` with the
-issue that closes or accepted it, or, for an optional rule, to `nie wdrożono`. The rules are
+issue that closes or accepted it, or, for an optional rule, to `nie wdrożono, reguła opcjonalna`. The rules are
 those of the locked client, `v0.3.0`; its report rules `R1`–`R7` are not implemented.
 
 | Id | In short | MyBB: mechanism, or deviation |
@@ -477,13 +477,13 @@ those of the locked client, `v0.3.0`; its report rules `R1`–`R7` are not imple
 | `A6` | a late verdict also applies to a post the failure mode held | `Receiver::heldOnlyForTime` and `Platform::claimTimedOut`: a post held for its timeout (`fail-closed`, `timeout`) and still in the queue gets the verdict as on time (`Applier::verdict`); a moderator's approval, deletion or edit, or an author's edit (a new revision), ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModeHeldForItsTimeout`, `testEveryLateVerdictAfterATimeoutIsAppliedAsOnTime`, `testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn`, `testOnlyAHoldForTheTimeoutTakesALateVerdict` |
 | `A7` | `wsparcie`: an active signal in the moderators' queue, whatever the verdict | a report in the ModCP's report centre (`Platform::reportForSupport`), the row on the ACP's support list; never deleted, rejected or hidden automatically. Also after a person's decision (a moderator's approval, deletion or edit, an author's edit: an older revision), with a note saying so and the post left as the person left it; once per post and revision; `SupportTest`, `EndToEndTest`, live `a7_support_after_decision` |
 | `A8` | the plugin's own data is kept 30 days; the platform's records follow the forum's rules | `Task::forget` (also while switched off): decided rows — the verdict, the categories, the original of a published censored post, the mask of a held one — 30 days after their decision (`Task::DECIDED_RETENTION_S`), log entries after 30 days; the sent text is never stored (its digest only). What outlives them, the `wsparcie` reports in MyBB's report centre, is named in the README; `TaskTest::testOldLogEntriesAndDecisionsAreForgottenAfterThirtyDays`, `testASwitchedOffPluginStillForgetsOldData` |
-| `R1` | a moderator's decision against a verdict is reported | odstępstwo: not implemented, no issue yet — the plugin sends no wrong-verdict report |
-| `R2` | what a report carries | odstępstwo: not implemented, no issue yet — no report is sent |
-| `R3` | the text leaves only behind a consent setting, off by default | odstępstwo: not implemented, no issue yet — there is no consent setting and no report, so no text leaves the forum for review |
-| `R4` | what the plugin does with a report's answer | odstępstwo: not implemented, no issue yet — no report is sent |
-| `R5` | one report per moderator decision | odstępstwo: not implemented, no issue yet — no report is sent |
-| `R6` | a withdrawal is kept and sent again | odstępstwo: not implemented, no issue yet — no withdrawal is sent; the plugin relays no text to the review |
-| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | odstępstwo: not implemented, no issue yet — uninstalling withdraws nothing; the plugin relays no text to the review |
+| `R1` | a moderator's decision against a verdict is reported | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — the plugin sends no wrong-verdict report |
+| `R2` | what a report carries | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
+| `R3` | the text leaves only behind a consent setting, off by default | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — there is no consent setting and no report, so no text leaves the forum for review |
+| `R4` | what the plugin does with a report's answer | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
+| `R5` | one report per moderator decision | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
+| `R6` | a withdrawal is kept and sent again | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no withdrawal is sent; the plugin relays no text to the review |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — uninstalling withdraws nothing; the plugin relays no text to the review |
 | `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/build-zip.sh` ships `Upload/`, `README.md`, `LICENSE` and the client's `src/` only; `.github/scripts/check-release-archive.sh` refuses `composer.lock`, `tests/` and the mock gateway, on every PR (`tests.yml`, `release-archive`) and before a release (`release.yml`); the client pinned at `^0.3` with the lock at `v0.3.0`; `EndToEndTest` (the staged tree has no mock) |
 | `D1` | this file maps every identifier | `CLAUDE.md` (one line), this table, every identifier of client-php's `docs/plugin-behaviour.md` (the version the pin carries); `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | nothing to run yet: client-php ships no scenarios at the pinned version (the rule is adopted, the first scenarios come in changes of their own); the harness gets them with the tag that brings them |
