@@ -27,7 +27,8 @@ namespace Minos\MyBB;
  * forgetting old data is no moderation; and of step 4 the withdrawals, which switching the
  * plugin off never holds back (shared rule R6). The run notes that the plugin was off (so does a
  * deactivation, {@see Installer::deactivate}); the first run after it is switched on again
- * sends what was waiting again, with a fresh timeout, before step 1 could fail it.
+ * sends what was waiting again, with a fresh timeout, before step 1 could fail it. A run that
+ * overlaps a deactivation ({@see Installer::LEAVING}) takes the plugin for switched off too.
  *
  * Each run handles at most {@see LIMIT} rows per step; the rest wait five minutes. A row
  * that throws is logged and left for the next run ({@see Applier::failedStep}); it never
@@ -80,7 +81,7 @@ final class Task
     public function run(int $now): array
     {
         $settings = new Settings($this->platform->settings());
-        if (!$settings->enabled()) {
+        if (!$settings->enabled() || $this->platform->state(Installer::LEAVING) !== null) {
             if ($this->platform->state(self::SWITCHED_OFF) === null) {
                 $this->platform->setState(self::SWITCHED_OFF, $now);
             }

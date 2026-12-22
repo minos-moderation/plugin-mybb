@@ -202,7 +202,7 @@ final class InstallerTest extends TestCase
         $this->forum->endPause();
         $this->forum->write(false, 'Post przy wyczerpanym limicie.');
         minos_deactivate();
-        foreach ([Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN] as $key) {
+        foreach ([Installer::LEAVING, Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN] as $key) {
             self::assertArrayHasKey(Platform::STATE_PREFIX . $key, $this->forum->cache->stored(), "{$key} was kept before");
         }
 

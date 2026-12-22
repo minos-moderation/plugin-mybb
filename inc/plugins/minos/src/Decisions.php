@@ -201,7 +201,9 @@ final class Decisions
             return preg_match('/^[a-z0-9_]{1,40}\z/', $name) === 1;
         });
         sort($categories, SORT_STRING);
-        $text = $this->platform->storedSetting(Settings::REPORT_CONSENT) === '1' ? $this->assessedText($row, $post) : '';
+        // A deactivation has just deleted every waiting text, and nothing would send this one.
+        $keep = $this->platform->storedSetting(Settings::REPORT_CONSENT) === '1' && $this->platform->state(Installer::LEAVING) === null;
+        $text = $keep ? $this->assessedText($row, $post) : '';
         return [
             'pid'           => (int)$row['pid'],
             'item_id'       => Submitter::itemId((int)$row['pid'], (int)$row['rev']),

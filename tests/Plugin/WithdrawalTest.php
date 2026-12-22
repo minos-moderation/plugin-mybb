@@ -6,9 +6,12 @@ namespace Minos\MyBB\Tests\Plugin;
 
 use Minos\MyBB\Admin;
 use Minos\MyBB\Gateway;
+use Minos\MyBB\Installer;
 use Minos\MyBB\Platform;
 use Minos\MyBB\ReportSender;
 use Minos\MyBB\Settings;
+use Minos\MyBB\Status;
+use Minos\MyBB\Task;
 use Minos\MyBB\Tests\Support\Forum;
 use Minos\MyBB\Tests\Support\PageEnded;
 use Minos\MyBB\Tests\Support\RecordingTransport;
@@ -563,6 +566,71 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
     }
 
+    /**
+     * The deactivation waits for the gateway; a moderator decides, and a run that MyBB had
+     * already started reaches its steps. No text leaves after the withdrawal, and the post that
+     * waits for its verdict is sent again after the next activation (F9).
+     *
+     * @dataProvider waysToLeave
+     */
+    public function testARunInsideTheDeactivationsRequestSendsNothingAndUndoesNothing(bool $uninstall): void
+    {
+        $this->relayedText();
+        $this->as(self::UID);
+        $waiting = $this->heldReply('Czeka na werdykt.');
+        $blocked = $this->assessed('zablokowane', 'Tekst z ostatniej chwili.');
+        $before = count($this->gateway->requests);
+        $run = null;
+        $this->gateway->during = [function () use ($blocked, &$run): void {
+            self::assertSame('0', (string)$this->task()['enabled'], 'no run may start from here on');
+            $this->moderate()->approve_posts([$blocked]);
+            $run = $this->runInAnotherProcess(time() + 1);
+        }];
+        $GLOBALS['message'] = 'OK';
+        if ($uninstall) {
+            $this->uninstall(true);
+        } else {
+            minos_deactivate();
+        }
+
+        self::assertInstanceOf(ReportTransport::class, $run, 'the guard: it ran');
+        self::assertSame([], $run->requests);
+        self::assertCount($before + 1, $this->gateway->requests, 'the withdrawal alone');
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals());
+        self::assertSame([[], [], 'OK'], [$this->open(), $this->forum->platform()->relayed(), $GLOBALS['message']]);
+        self::assertStringNotContainsString('ostatniej chwili', $this->stored(), 'nothing would delete it');
+        self::assertSame('0', (string)$this->reports()[1]['attempts'], 'the report waits, with labels only');
+        if ($uninstall) {
+            return;
+        }
+
+        minos_activate();
+        $this->runTask(TIME_NOW + 10800);
+        self::assertSame(Status::PENDING, $this->forum->row($waiting)['status'], 'sent again, not timed out');
+        self::assertNotContains(['timeout', ''], $this->events());
+        self::assertArrayNotHasKey('tekst', $this->sentReports()[1]);
+    }
+
+    /** @return array<string,array{0:bool}> */
+    public function waysToLeave(): array
+    {
+        return ['a deactivation' => [false], 'an uninstall that keeps the tables' => [true]];
+    }
+
+    /** A run that had already found the plugin on may still clear the mark of F9: activation restores it. */
+    public function testAnActivationRestoresTheMarkAnOverlappingRunCleared(): void
+    {
+        $this->as(self::UID);
+        $waiting = $this->heldReply('Czeka na werdykt.');
+        minos_deactivate();
+        $platform = $this->forum->platform();
+        $platform->setState(Task::SWITCHED_OFF, null);
+        minos_activate();
+        self::assertNull($platform->state(Installer::LEAVING));
+        $this->runTask(TIME_NOW + 10800);
+        self::assertSame(Status::PENDING, $this->forum->row($waiting)['status']);
+    }
+
     /** That run died instead: the withdrawal is still there, and was told. */
     public function testATextOnItsWayWhoseRunDiedKeepsTheWithdrawalOpen(): void
     {
@@ -635,7 +703,8 @@ final class WithdrawalTest extends ReportTestCase
             self::assertStringContainsString('najwyżej 10 sekund', $this->forum->page->confirms[0]['message']);
         }
         self::assertSame([[], '1'], [$this->sentWithdrawals(), (string)$this->task()['enabled']], 'the task still runs');
-        self::assertNull($this->forum->platform()->state(\Minos\MyBB\Task::SWITCHED_OFF));
+        self::assertNull($this->forum->platform()->state(Task::SWITCHED_OFF));
+        self::assertNull($this->forum->platform()->state(Installer::LEAVING));
     }
 
     public function testUninstallingAPluginThatNeverHadAKeySendsNothing(): void

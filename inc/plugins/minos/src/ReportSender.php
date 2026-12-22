@@ -344,9 +344,10 @@ final class ReportSender
             return false;
         }
         $attempts = (int)$report['attempts'];
-        if ($this->platform->storedSetting(Settings::ENABLED) !== '1' || $this->platform->state(Task::SWITCHED_OFF) !== null) {
+        if ($this->platform->storedSetting(Settings::ENABLED) !== '1' || $this->platform->state(Task::SWITCHED_OFF) !== null
+            || $this->platform->state(Installer::LEAVING) !== null) {
             $this->platform->updateReport($rid, $started, ['status' => self::QUEUED, 'text_out' => 0, 'attempts' => $attempts - 1]);
-            return true; // switched off meanwhile: it waits (shared rule F3)
+            return true; // switched off or deactivated meanwhile: it waits (shared rule F3)
         }
         $key = $settings->keyFingerprint();
         $text = (string)$report['assessed_text'];

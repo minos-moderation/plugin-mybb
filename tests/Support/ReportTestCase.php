@@ -8,6 +8,7 @@ use Minos\MyBB\Consent;
 use Minos\MyBB\Gateway;
 use Minos\MyBB\Installer;
 use Minos\MyBB\Platform;
+use Minos\MyBB\Plugin;
 use Minos\MyBB\ReportSender;
 use Minos\MyBB\Settings;
 use Moderation;
@@ -126,6 +127,21 @@ abstract class ReportTestCase extends PluginTestCase
         $consent = new Consent($platform, $sender);
         return ['installer' => new Installer($platform, $consent), 'consent' => $consent, 'sender' => $sender,
             'gateway' => $gateway, 'platform' => $platform];
+    }
+
+    /**
+     * A whole run of the task in another process: one MyBB had started before the task went off.
+     *
+     * @return ReportTransport What it sent.
+     */
+    protected function runInAnotherProcess(int $now): ReportTransport
+    {
+        $gateway = new ReportTransport();
+        $user = $this->forum->mybb->user;
+        $this->forum->mybb->user = [];
+        Plugin::build($this->forum->platform(), new Gateway($gateway))->task->run($now);
+        $this->forum->mybb->user = $user;
+        return $gateway;
     }
 
     /** @return array<int,array<string,mixed>> The reports kept, oldest first. */

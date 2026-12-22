@@ -35,6 +35,13 @@ final class Installer
     /** The request input that asks to clear a masked setting. */
     public const SECRET_CLEAR = 'minos_secret_clear';
 
+    /**
+     * The state key ({@see Platform::state}) of the moment a deactivation began, kept until the
+     * next activation. A run of the task that MyBB had already started takes the plugin for
+     * switched off while it is there, and only {@see activate} removes it.
+     */
+    public const LEAVING = 'leaving';
+
     /** @var Platform */
     private $platform;
 
@@ -111,20 +118,27 @@ final class Installer
         }
         $this->platform->removeSettings();
         $this->platform->removeTask();
-        $this->platform->removeState([Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN,
-            Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST, Consent::NOT_SAVED]);
+        $this->platform->removeState([self::LEAVING, Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE,
+            Submitter::FOREIGN, Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST, Consent::NOT_SAVED]);
         if ($this->platform->input('no') === null) {
             $this->platform->dropTables();
         }
     }
 
     /**
-     * `minos_activate()`.
+     * `minos_activate()`. It ends what {@see deactivate} began, before the task may run again.
+     *
+     * @param int|null $now Unix seconds (now by default).
      */
-    public function activate(): void
+    public function activate(?int $now = null): void
     {
         $this->platform->createTables(); // tables kept by an earlier uninstall are reused
         $this->platform->saveSettings($this->group(), $this->settings());
+        if ($this->platform->state(self::LEAVING) !== null) {
+            // A run that overlapped the deactivation may have cleared the mark (shared rule F9).
+            $this->markSwitchedOff($now ?? time());
+            $this->platform->setState(self::LEAVING, null);
+        }
         $this->platform->saveTask($this->task(1));
         $this->platform->setTaskEnabled(true);
     }
@@ -135,6 +149,11 @@ final class Installer
      * page says so instead. Activation restores them. It also notes that the plugin was off,
      * so the task's first run after activation sends again what was waiting
      * ({@see Task::run}).
+     *
+     * The order matters, because the withdrawal may wait 10 seconds for the gateway while MyBB
+     * still counts the plugin as active: the task goes off first, so that no run starts; then
+     * {@see LEAVING} holds back the one that had already started; only then is the consent
+     * withdrawn. No text leaves after the withdrawal (shared rules R6, R7).
      *
      * MyBB's uninstall calls this function too, before `minos_uninstall()`, on the request that
      * only asks its question as well: asking changes nothing, and the uninstall itself
@@ -148,17 +167,26 @@ final class Installer
         if ($uninstalling && $this->platform->requestMethod() !== 'post') {
             return;
         }
-        // First, so that a run of the task under way sends no further report.
-        if ($this->platform->state(Task::SWITCHED_OFF) === null) {
-            $this->platform->setState(Task::SWITCHED_OFF, $now ?? time());
-        }
+        $this->platform->setTaskEnabled(false);
+        $this->platform->setState(self::LEAVING, $now ?? time());
+        $this->markSwitchedOff($now ?? time());
         if (!$uninstalling && !$this->consent->beforeDeactivation($now ?? time())) {
             $this->platform->addToDeactivatedMessage(
                 htmlspecialchars($this->platform->lang('minos_deactivate_not_withdrawn'), ENT_QUOTES, 'UTF-8'));
         }
-        $this->platform->setTaskEnabled(false);
         foreach (Settings::SECRET_NAMES as $name) {
             $this->platform->setOptionscode($name, self::maskedInput($name, $this->platform->lang('minos_secret_inactive')));
+        }
+    }
+
+    /**
+     * Notes that the plugin is off, unless that is noted already: what waits is sent again once
+     * it is on.
+     */
+    private function markSwitchedOff(int $now): void
+    {
+        if ($this->platform->state(Task::SWITCHED_OFF) === null) {
+            $this->platform->setState(Task::SWITCHED_OFF, $now);
         }
     }
 
