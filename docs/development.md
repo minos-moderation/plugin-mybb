@@ -442,7 +442,8 @@ A8, `Task::DECIDED_RETENTION_S`).
 The rules every Minos plugin shares are client-php's `docs/plugin-behaviour.md`; the
 entries above say how this plugin carries them out. As its rule D1 asks, this table maps
 every identifier to the code and the tests that implement it, to `odstępstwo: …` with the
-issue that closes or accepted it, or, for an optional rule, to `nie wdrożono`.
+issue that closes or accepted it, or, for an optional rule, to `nie wdrożono`. The rules are
+those of the locked client, `v0.3.0`; its report rules `R1`–`R7` are not implemented.
 
 | Id | In short | MyBB: mechanism, or deviation |
 |---|---|---|
@@ -459,6 +460,7 @@ issue that closes or accepted it, or, for an optional rule, to `nie wdrożono`.
 | `F8` | switched on without a usable configuration: the failure mode; a fresh install is off | `Settings::active` and `problems`: switched on but unable to submit, every new post gets the failure mode (`not_configured`) and every ACP page says why (`Admin::notice`); `Installer` installs switched off; `SubmissionTest::testSwitchedOnButUnableToSubmitEveryNewPostGetsTheFailureMode`, `InstallerTest::testAFreshInstallStartsSwitchedOffAndHoldsNothing`, `AdminTest::testTheNoticeNamesWhatIsMissing` |
 | `F9` | switched on again: what waited is re-sent with a fresh time-out | the task's first run after switching on or activating re-sends every row still waiting (`Platform::rearmWaiting`: `retry` due now, a fresh `submitted_at`), under the same id (the gateway refuses a repeated id only within one request); `TaskTest::testSwitchingBackOnSendsAgainWhatWasWaitingWithAFreshTimeout`, `testActivationAfterADeactivationSendsAgainWhatWasWaiting` |
 | `F10` | `2xx` only for a stored verdict; a platform page in its place must be a non-`2xx` | `Receiver::handle` answers `200` after the verdict's outcome is written to the row (`Applier::verdict`, `late`, the signal after a decision), or for nothing to store: an id that is not the plugin's, no row, an older revision, a delivery already applied. A step that throws gives its claim back and answers `500`; a row another step holds, `503`; a failed query on PHP 7.4 or pgsql halts in MyBB's error handler, which answers `503` (`inc/class_error.php`). On PHP 8.1+ with mysqli (MyBB never calls `mysqli_report`, so the default mode throws) a failed query raises `mysqli_sql_exception`, and MyBB sets no exception handler: `Receiver::handle` catches any `Throwable` of its own steps, and `minos-webhook.php` any of MyBB's start (`inc/init.php`) and of the receiver, and both answer `500` — never PHP's page for an uncaught exception, a `200` with `display_errors` on. After `Applier::MAX_FAILURES` failed steps the row is left to a human (`held`, `apply_error`), recorded, and a redelivery gets `200`. A closed board and the load limit are `global.php`'s and their page is a `200`, but `minos-webhook.php` starts MyBB with `inc/init.php` only, so the receiver runs there; `ReceiverTest` (applied, unknown, repeated), `FailureIsolationTest` (`500`, the hand-over after three, a query that throws outside the applier), `SupportTest` (`503` while another step holds the row, `500` for an unwritten signal), `EndToEndTest` (a `500` when MyBB's start throws, `display_errors` on), live `f10_board_closed` |
+| `F11` | a `503` never invalidates the key; the key store's three are transient | no code of its own: `Gateway::classify` reads every `503` as retry and only another `4xx` (a `401` among them) as a configuration error, so `klucz_odtwarzany`, `magazyn_kluczy_nieuzgodniony` and `magazyn_niedostepny` keep the post `retry`, pause the sending for `ponow_za_s` (read from the body; the `Retry-After` header carries the same number) and leave the key setting untouched (F5a, F5c); the ACP log shows the retry with its `kod`; `KeyStoreTest`, `EndToEndTest::testAKeyStore503KeepsTheKeyAndSendsAgainAfterTheWait` (the mock's three codes over HTTP) |
 | `S1` | `tekst` is what the reader sees; never an `href` | `[url=X]Y[/url]` is sent as `Y` alone (a `data:` address, which MyBB shows instead of a link, as the address), and `X` counts as a link however it is written (MyBB's link patterns, `http://` in front where MyBB puts it: `Text::urls`); in a forum with MyCode off MyBB shows a `[url]` as typed and links nothing, so only an address the reader sees in it counts, as a bare one; an HTML forum's `alt`/`title` next to the text; `LinksAndImagesTest`, `TextTest` |
 | `F7`, `S2` | an image's address is not text and not a link | `[img]` MyBB shows as an image (its image MyCode on) and `<img>` on an HTML forum add only their `alt` beside other text, never the address (`Text::visible`; an `[img]`'s `alt` as `mycode_parse_img` builds it from the address's last part, `Text::imageAlt`), no text alone (`Text::shows`) and no link (`Text::sourceOf` with the forum's options); an `[img]` MyBB shows as a link (image MyCode off) or leaves as typed is text and a link; `LinksAndImagesTest` |
 | `S2` | links, domains, first post; never account data | `meta.links`, `meta.link_domains` (at most 10 registrable domains, `Text::linkDomains`) and `meta.author_first_post` from `postnum` (not sent for a guest); never an e-mail, IP, uid or login; `SubmissionTest::testTheBodyCarriesTheItemAndNothingAboutTheAuthor`, `testAuthorFirstPostComesFromPostnumAndIsOmittedForGuests`, `TextTest::testLinksAndTheirRegistrableDomains`, `LinksAndImagesTest` |
@@ -475,7 +477,14 @@ issue that closes or accepted it, or, for an optional rule, to `nie wdrożono`.
 | `A6` | a late verdict also applies to a post the failure mode held | `Receiver::heldOnlyForTime` and `Platform::claimTimedOut`: a post held for its timeout (`fail-closed`, `timeout`) and still in the queue gets the verdict as on time (`Applier::verdict`); a moderator's approval, deletion or edit, or an author's edit (a new revision), ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModeHeldForItsTimeout`, `testEveryLateVerdictAfterATimeoutIsAppliedAsOnTime`, `testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn`, `testOnlyAHoldForTheTimeoutTakesALateVerdict` |
 | `A7` | `wsparcie`: an active signal in the moderators' queue, whatever the verdict | a report in the ModCP's report centre (`Platform::reportForSupport`), the row on the ACP's support list; never deleted, rejected or hidden automatically. Also after a person's decision (a moderator's approval, deletion or edit, an author's edit: an older revision), with a note saying so and the post left as the person left it; once per post and revision; `SupportTest`, `EndToEndTest`, live `a7_support_after_decision` |
 | `A8` | the plugin's own data is kept 30 days; the platform's records follow the forum's rules | `Task::forget` (also while switched off): decided rows — the verdict, the categories, the original of a published censored post, the mask of a held one — 30 days after their decision (`Task::DECIDED_RETENTION_S`), log entries after 30 days; the sent text is never stored (its digest only). What outlives them, the `wsparcie` reports in MyBB's report centre, is named in the README; `TaskTest::testOldLogEntriesAndDecisionsAreForgottenAfterThirtyDays`, `testASwitchedOffPluginStillForgetsOldData` |
-| `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/build-zip.sh` ships `Upload/`, `README.md`, `LICENSE` and the client's `src/` only; `.github/scripts/check-release-archive.sh` refuses `composer.lock`, `tests/` and the mock gateway, on every PR (`tests.yml`, `release-archive`) and before a release (`release.yml`); the client pinned at `^0.2` with the lock at `v0.2.1`; `EndToEndTest` (the staged tree has no mock) |
+| `R1` | a moderator's decision against a verdict is reported | odstępstwo: not implemented, no issue yet — the plugin sends no wrong-verdict report |
+| `R2` | what a report carries | odstępstwo: not implemented, no issue yet — no report is sent |
+| `R3` | the text leaves only behind a consent setting, off by default | odstępstwo: not implemented, no issue yet — there is no consent setting and no report, so no text leaves the forum for review |
+| `R4` | what the plugin does with a report's answer | odstępstwo: not implemented, no issue yet — no report is sent |
+| `R5` | one report per moderator decision | odstępstwo: not implemented, no issue yet — no report is sent |
+| `R6` | a withdrawal is kept and sent again | odstępstwo: not implemented, no issue yet — no withdrawal is sent; the plugin relays no text to the review |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | odstępstwo: not implemented, no issue yet — uninstalling withdraws nothing; the plugin relays no text to the review |
+| `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/build-zip.sh` ships `Upload/`, `README.md`, `LICENSE` and the client's `src/` only; `.github/scripts/check-release-archive.sh` refuses `composer.lock`, `tests/` and the mock gateway, on every PR (`tests.yml`, `release-archive`) and before a release (`release.yml`); the client pinned at `^0.3` with the lock at `v0.3.0`; `EndToEndTest` (the staged tree has no mock) |
 | `D1` | this file maps every identifier | `CLAUDE.md` (one line), this table, every identifier of client-php's `docs/plugin-behaviour.md` (the version the pin carries); `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | nothing to run yet: client-php ships no scenarios at the pinned version (the rule is adopted, the first scenarios come in changes of their own); the harness gets them with the tag that brings them |
 
@@ -509,7 +518,9 @@ staged root too, installs the plugin and posts through its hooks with the real c
 transport, so both sides run the distributable; the mock's worker delivers, including a
 censored post published over HTTP. `fixtures/foreign-router.php` stands in for what may
 answer at the gateway's address without being the gateway — a `200`, `201` or `204` whose
-body names the post, a `408` — which the mock never answers (shared rule F5a). CI runs
+body names the post, a `408` — which the mock never answers (shared rule F5a).
+`fixtures/forced-router.php` sets the mock's `X-Minos-Mock-Error` header, which the plugin
+never sends, for the key store's `503`s (shared rule F11). CI runs
 everything on PHP 7.4 and 8.3.
 
 `tests/Live/` is not part of that run: it needs a real MyBB 1.8.41 forum and a database,
@@ -597,9 +608,9 @@ a `release` environment with a required reviewer on the `publish` job.
 
 ## Composer
 
-`composer.json` requires `minos-moderation/client-php` at `^0.2` from its GitHub
+`composer.json` requires `minos-moderation/client-php` at `^0.3` from its GitHub
 repository (a `vcs` repository entry: the client is not on Packagist); `composer.lock`
-pins the tag `v0.2.1`, commit `56d5780f` (`Signature::check`). Moving to a newer client
+pins the tag `v0.3.0`, commit `37d6fad8` (`Signature::check`). Moving to a newer client
 is a pull request of its own with a reviewed `composer update minos-moderation/client-php`
 to a tag, never to a branch; the lock diff then touches only that package's entry and the
 `content-hash`. The plugin never forks the client's verification.

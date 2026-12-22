@@ -256,6 +256,70 @@ final class EndToEndTest extends TestCase
     }
 
     /**
+     * Shared rule F11 over HTTP, on the mock gateway's three key-store `503`s: the post
+     * stays waiting, the sending pauses for the answer's `ponow_za_s`, and the same key,
+     * still configured, sends it again — never a configuration error.
+     *
+     * @dataProvider keyStoreRefusals
+     */
+    public function testAKeyStore503KeepsTheKeyAndSendsAgainAfterTheWait(string $code, int $waitS): void
+    {
+        [$forumRoot, $forumEnv, $mockEnv] = $this->stage();
+        $force = $this->dir . '/force';
+        $keys = $this->dir . '/keys';
+        file_put_contents($force, $code);
+        $port = $this->serveRouter(__DIR__ . '/fixtures/forced-router.php', $mockEnv + [
+            'MINOS_E2E_MOCK' => self::MOCK, 'MINOS_E2E_FORCE' => $force, 'MINOS_E2E_KEYS' => $keys,
+        ]);
+        $job = function (array $job) use ($forumRoot, $forumEnv): array {
+            return (array)json_decode($this->runCommand([PHP_BINARY, $forumRoot . '/forum-cli.php'], $forumEnv,
+                (string)json_encode($job + ['user' => ['uid' => 7, 'postnum' => 1, 'moderateposts' => 0]])), true);
+        };
+
+        $posted = $job([
+            'install' => [
+                'minos_enabled'        => '1',
+                'minos_gateway_url'    => "http://127.0.0.1:{$port}",
+                'minos_api_key'        => Config::DEFAULT_KEY,
+                'minos_webhook_secret' => Config::DEFAULT_SECRET,
+            ],
+            'posts' => ['post' => [false, 'Wpis czeka, aż magazyn kluczy bramy wróci.']],
+        ]);
+        $pid = (int)$posted['pids']['post'];
+        $t0 = (int)$posted['now'];
+        $forum = Forum::create($this->dir . '/forum.sqlite');
+        $seen = function () use ($forum, $pid): array {
+            $row = $forum->row($pid);
+            return [$row['status'], $row['error_code'], (int)$forum->post($pid)['visible']];
+        };
+        self::assertSame([Status::RETRY, $code, 0], $seen(), 'the post stays waiting');
+        self::assertSame(['until' => $t0 + $waitS, 'kod' => $code], $posted['state']['pause'],
+            'the pause is the answer\'s `ponow_za_s`');
+        self::assertNull($forum->platform()->lastLog(['config_error']), 'no configuration error');
+
+        unlink($force); // the gateway's key store is back
+        $job(['task_at' => $t0 + $waitS - 1]);
+        self::assertCount(1, (array)file($keys), 'nothing is sent before the wait ends');
+        $job(['task_at' => $t0 + $waitS + 1]);
+
+        self::assertSame([Config::DEFAULT_KEY . "\n", Config::DEFAULT_KEY . "\n"], file($keys), 'the same key again');
+        self::assertSame([Status::PENDING, '', 0], $seen(), 'accepted: the key was never dropped');
+        $delivered = $this->runCommand([PHP_BINARY, self::MOCK . '/bin/worker.php', '--once'], $mockEnv);
+        self::assertMatchesRegularExpression('/mybb:' . $pid . ' dostarczony 200/', $delivered);
+        self::assertSame([Status::PUBLISHED, 1], [$forum->row($pid)['status'], (int)$forum->post($pid)['visible']]);
+    }
+
+    /** @return array<string,array{0:string,1:int}> The mock's codes and their `ponow_za_s`. */
+    public function keyStoreRefusals(): array
+    {
+        return [
+            'the key is being restored'       => ['klucz_odtwarzany', 300],
+            'the key store is not reconciled' => ['magazyn_kluczy_nieuzgodniony', 300],
+            'the key store is unavailable'    => ['magazyn_niedostepny', 30],
+        ];
+    }
+
+    /**
      * Shared rule F10 at the entry: whatever throws before the receiver answers — here
      * MyBB's start (`inc/init.php`), as a database failure does on PHP 8.1+ with mysqli —
      * answers `500` from the real `minos-webhook.php`, which the gateway delivers again.
