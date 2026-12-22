@@ -347,7 +347,7 @@ strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecn
 wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
 podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na poprzedni klucz;
 komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
-tekstu, kończy się razem z jego zmianą.
+tekstu, kończy się razem z jego zmianą, a po usunięciu klucza — po 30 dniach.
 
 ## Powiadomienia subskrybentów
 
@@ -571,7 +571,8 @@ w instrukcji instalacji.
 
 **Przed odinstalowaniem** ustaw „Przekazuj tekst postu do sprawdzenia przez człowieka” na „nie”
 (jeśli zgoda była włączona) i poczekaj, aż przy tym ustawieniu zniknie informacja o czekającym
-wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko: wysyła jedno zapytanie, zanim
+wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko, także przy wyłączonej zgodzie (gdy
+ustawiony jest klucz): wysyła jedno zapytanie, zanim
 cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund**. Nie blokuje to
 odinstalowania — jeśli brama nie potwierdzi, mówi o tym komunikat MyBB o odinstalowaniu, a
 przekazane teksty zostają u recenzentów do końca ich okresu przechowywania. Wtyczka już

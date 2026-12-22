@@ -712,6 +712,66 @@ final class WithdrawalTest extends ReportTestCase
     }
 
     /**
+     * R7 has no condition: the consent is off and nothing is recorded as relayed, perhaps because
+     * the database was restored; the uninstall asks all the same, under the key that is set.
+     *
+     * @dataProvider lostRecords
+     */
+    public function testAnUninstallAlwaysAsksWhateverTheRecordSays(string $lost, bool $confirmed): void
+    {
+        if ($lost === 'tables') {
+            foreach (['minos_reports', 'minos_withdrawals', 'minos_relayed'] as $table) {
+                $this->forum->pdo->exec('DROP TABLE mybb_' . $table);
+            }
+        } else {
+            // One of a replaced key that covers nothing neither goes in its place nor stops it.
+            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), TIME_NOW);
+        }
+        $this->gateway->withdrawals = $confirmed ? [] : [ReportTransport::silence()];
+        $this->uninstall(true);
+
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals());
+        self::assertSame(Forum::KEY, $this->gateway->requests[0]['key']);
+        $loud = strpos((string)$this->forum->lang->success_plugin_uninstalled, 'UWAGA') !== false;
+        self::assertSame([!$confirmed, !$confirmed], [$loud, in_array(['withdraw_left', ''], $this->events(), true)]);
+        self::assertSame($confirmed ? [] : [['wszystkie', '']], $this->open());
+    }
+
+    /** @return array<string,array{0:string,1:bool}> */
+    public function lostRecords(): array
+    {
+        return ['no record, confirmed' => ['rows', true], 'no record, no answer' => ['rows', false],
+            'no tables, confirmed' => ['tables', true], 'no tables, no answer' => ['tables', false]];
+    }
+
+    /** Installed again with no key yet, the plugin keeps that withdrawal for the same key. */
+    public function testAnUnconfirmedUninstallWaitsForItsKeyAfterANewInstall(): void
+    {
+        $this->gateway->withdrawals = [ReportTransport::silence()];
+        $this->uninstall(true);
+        $this->forum->install(['minos_api_key' => '', 'minos_enabled' => '0'], $this->gateway);
+        $this->runTask(time() + ReportSender::STALE_S);
+        $this->runTask(time() + 29 * 86400);
+        self::assertSame([['wszystkie', '']], $this->open(), 'no key is not another key');
+
+        $this->forum->set(['minos_api_key' => Forum::KEY]);
+        $this->runTask(time() + 29 * 86400 + 300);
+        self::assertSame([], $this->open());
+        self::assertCount(2, $this->sentWithdrawals());
+    }
+
+    public function testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey(): void
+    {
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $this->forum->set(['minos_api_key' => '']);
+        $this->runTask(TIME_NOW + 30 * 86400);
+        self::assertCount(1, $this->open());
+        $this->runTask(TIME_NOW + 30 * 86400 + 1);
+        self::assertSame([], $this->open());
+        self::assertContains(['withdraw_void', ''], $this->events());
+    }
+
+    /**
      * @dataProvider unconfirmed
      */
     public function testAGatewayThatDoesNotConfirmNeverStopsTheUninstallAndIsLoud($answer): void

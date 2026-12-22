@@ -88,8 +88,9 @@ final class Consent
     public function beforeDeactivation(int $now): bool
     {
         return $this->withdrawNow($now, function (): bool {
-            return $this->platform->storedSetting(Settings::REPORT_CONSENT) === '1' || $this->platform->relayed() !== []
-                || $this->platform->openWithdrawals() !== [];
+            return $this->platform->reportTablesExist()
+                && ($this->platform->storedSetting(Settings::REPORT_CONSENT) === '1' || $this->platform->relayed() !== []
+                    || $this->platform->openWithdrawals() !== []);
         });
     }
 
@@ -98,12 +99,16 @@ final class Consent
      * one request of at most {@see Gateway::TIMEOUT_S} seconds, while the key is still stored.
      * It never stops the uninstall.
      *
+     * With a key set it always asks, also with the consent off, no text recorded as relayed, or
+     * without the tables: a restored database may have lost the record, and no later run comes.
+     *
      * @param int $now Unix seconds.
      * @return bool False when a withdrawal is left unconfirmed: the administrator is to be told.
      */
     public function beforeUninstall(int $now): bool
     {
-        return $this->withdrawNow($now, static function (): bool {
+        return $this->withdrawNow($now, function (): bool {
+            $this->platform->createTables(); // those that are missing
             return true;
         });
     }
@@ -117,10 +122,9 @@ final class Consent
     private function withdrawNow(int $now, callable $needed): bool
     {
         try {
-            if (!$this->platform->reportTablesExist()) {
-                return true;
+            if ($this->platform->reportTablesExist()) {
+                $this->sender->dropVoidWithdrawals($now); // no warning about a key that relayed nothing
             }
-            $this->sender->dropVoidWithdrawals($now); // no warning about a key that relayed nothing
             if (!$needed()) {
                 return true;
             }

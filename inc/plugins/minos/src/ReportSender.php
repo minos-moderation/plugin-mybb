@@ -218,9 +218,11 @@ final class ReportSender
     }
 
     /**
-     * Drops the open withdrawals of a key that is no longer set and under which no text left the
-     * forum, or none since a confirmed withdrawal: there is nothing to take back, and no key left
-     * to ask with. One of a key with a text keeps waiting for that key.
+     * Drops the open withdrawals of a key that another one has replaced and under which no text
+     * left the forum, or none since a confirmed withdrawal: there is nothing to take back, and no
+     * key left to ask with. One of a key with a text keeps waiting for that key. With no key set,
+     * the same key may come back (a plugin installed again on the tables it kept), so the
+     * withdrawal waits for it for 30 days.
      *
      * @param int $now Unix seconds.
      */
@@ -230,7 +232,8 @@ final class ReportSender
         $open = $this->platform->openWithdrawals();
         $relayed = $open === [] ? [] : $this->platform->relayed();
         foreach ($open as $row) {
-            if ($row['key_fp'] !== $current && !isset($relayed[$row['key_fp']])) {
+            if ($row['key_fp'] !== $current && !isset($relayed[$row['key_fp']])
+                && ($current !== '' || (int)$row['created_at'] < $now - Task::DECIDED_RETENTION_S)) {
                 $this->platform->dropWithdrawal((int)$row['wid']);
                 $this->platform->log('withdraw_void', '', 0, $now);
             }
