@@ -22,10 +22,10 @@ namespace Minos\MyBB;
  *
  * A withdrawal is kept until the gateway confirms it (`"wycofano": true` in a `200`: a page some
  * proxy serves in its place confirms nothing): the same retries, and an hourly one after a
- * refusal, which the administrator is told about. It goes only under the key it is for. One
- * narrow end without a confirmation: a withdrawal the gateway refused because it does not know
+ * refusal, which the administrator is told about. It goes only under the key it is for. Two
+ * narrow ends without a confirmation: a withdrawal the gateway refused because it does not know
  * the key (`401` `brak_klucza`) is forgotten 30 days after that first refusal, because no key
- * can ever send it.
+ * can ever send it; and one that covers no text ends with its key ({@see dropVoidWithdrawals}).
  *
  * A run may take minutes, while an administrator withdraws the consent or another run starts:
  * right before each request its row is taken by one conditional `UPDATE` and read afresh, and
@@ -218,12 +218,33 @@ final class ReportSender
     }
 
     /**
+     * Drops the open withdrawals of a key that is no longer set and under which no text left the
+     * forum, or none since a confirmed withdrawal: there is nothing to take back, and no key left
+     * to ask with. One of a key with a text keeps waiting for that key.
+     *
+     * @param int $now Unix seconds.
+     */
+    public function dropVoidWithdrawals(int $now): void
+    {
+        $current = (new Settings([Settings::API_KEY => $this->platform->storedSetting(Settings::API_KEY)]))->keyFingerprint();
+        $open = $this->platform->openWithdrawals();
+        $relayed = $open === [] ? [] : $this->platform->relayed();
+        foreach ($open as $row) {
+            if ($row['key_fp'] !== $current && !isset($relayed[$row['key_fp']])) {
+                $this->platform->dropWithdrawal((int)$row['wid']);
+                $this->platform->log('withdraw_void', '', 0, $now);
+            }
+        }
+    }
+
+    /**
      * Forgets what is 30 days old (shared rule A8), also while the plugin is switched off.
      */
     private function forgetOld(): void
     {
         $cutoff = $this->now() - Task::DECIDED_RETENTION_S;
         $this->platform->pruneReports($cutoff);
+        $this->dropVoidWithdrawals($this->now());
         foreach ($this->platform->openWithdrawals() as $row) {
             if (self::isHopeless($row) && (int)$row['refused_at'] < $cutoff) {
                 $this->platform->dropWithdrawal((int)$row['wid']);

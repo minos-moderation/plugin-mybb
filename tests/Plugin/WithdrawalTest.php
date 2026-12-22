@@ -447,6 +447,35 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame([], $this->open());
     }
 
+    /**
+     * The consent was on and off again with no text sent, the gateway did not confirm, and the
+     * key was replaced, as it may be then: nothing is left to withdraw, nor a key to do it with.
+     */
+    public function testAWithdrawalThatCoversNothingEndsWithItsKey(): void
+    {
+        $this->consent();
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [RecordingTransport::refused(503, 'wycofanie_niedostepne', 60)];
+        $this->runTask();
+        $this->runTask(TIME_NOW + 30);
+        self::assertSame([['wszystkie', '']], $this->open(), 'its key is still set: it is sent again');
+
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        $this->runTask(TIME_NOW + 60);
+        self::assertSame([[], ''], [$this->open(), $this->notice()]);
+        self::assertSame([['withdraw_retry', 'wycofanie_niedostepne'], ['withdraw_void', '']], $this->events());
+        self::assertCount(1, $this->sentWithdrawals(), 'never under another key');
+    }
+
+    /** The same with no run since the key was replaced: nothing to send, nothing to warn about. */
+    public function testADeactivationDoesNotWarnAboutAReplacedKeyThatRelayedNothing(): void
+    {
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), TIME_NOW);
+        $GLOBALS['message'] = 'OK';
+        minos_deactivate();
+        self::assertSame([[], 'OK', []], [$this->open(), $GLOBALS['message'], $this->gateway->requests]);
+    }
+
     /** The narrowing of R6: counted from the first `brak_klucza`, not from the withdrawal. */
     public function testAWithdrawalOfAnUnknownKeyIsForgottenThirtyDaysAfterTheFirstSuchAnswer(): void
     {

@@ -346,7 +346,8 @@ niczego — teksty zostają wtedy u recenzentów do końca ich okresu przechowyw
 strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecnym nie są
 wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
 podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na poprzedni klucz;
-komunikat w panelu mówi, co zrobić.
+komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
+tekstu, kończy się razem z jego zmianą.
 
 ## Powiadomienia subskrybentów
 

@@ -117,7 +117,11 @@ final class Consent
     private function withdrawNow(int $now, callable $needed): bool
     {
         try {
-            if (!$this->platform->reportTablesExist() || !$needed()) {
+            if (!$this->platform->reportTablesExist()) {
+                return true;
+            }
+            $this->sender->dropVoidWithdrawals($now); // no warning about a key that relayed nothing
+            if (!$needed()) {
                 return true;
             }
             $this->withdrawEverything($now);

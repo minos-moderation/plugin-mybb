@@ -186,4 +186,5 @@ $l['minos_event_withdraw_retry'] = 'Wycofanie zgody: ponowienie wysyłki';
 $l['minos_event_withdraw_refused'] = 'Wycofanie zgody odrzucone przez bramę';
 $l['minos_event_withdraw_left'] = 'Wycofanie zgody niepotwierdzone przy dezaktywacji albo odinstalowaniu';
 $l['minos_event_withdraw_dropped'] = 'Wycofanie zgody zapomniane: brama od 30 dni nie zna klucza';
+$l['minos_event_withdraw_void'] = 'Wycofanie zgody zbędne: pod poprzednim kluczem nie przekazano żadnego tekstu';
 $l['minos_event_withdrawn'] = 'Wycofanie zgody potwierdzone przez bramę';

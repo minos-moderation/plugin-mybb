@@ -252,7 +252,8 @@ trait ReportTables
     }
 
     /**
-     * Forgets a withdrawal no key can ever send ({@see ReportSender::isHopeless}).
+     * Forgets a withdrawal no key can ever send ({@see ReportSender::isHopeless}), or one that
+     * covers nothing ({@see ReportSender::dropVoidWithdrawals}).
      */
     public function dropWithdrawal(int $wid): void
     {
