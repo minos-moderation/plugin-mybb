@@ -327,9 +327,9 @@ final class ReportSender
      *
      * The order guards the consent. The report is taken and marked as on its way with its text
      * first, so a withdrawal asked for from then on waits for it; only then are the report, the
-     * switch and the consent read from the database. A text deleted, a consent withdrawn or a
-     * plugin switched off before that moment is seen here; after it, the withdrawal is sent
-     * after this request.
+     * switch, the key and the consent read from the database. A text deleted, a consent withdrawn,
+     * a key replaced or a plugin switched off before that moment is seen here; after it, the
+     * withdrawal is sent after this request.
      *
      * @return bool Whether to stop the run.
      */
@@ -345,9 +345,11 @@ final class ReportSender
         }
         $attempts = (int)$report['attempts'];
         if ($this->platform->storedSetting(Settings::ENABLED) !== '1' || $this->platform->state(Task::SWITCHED_OFF) !== null
-            || $this->platform->state(Installer::LEAVING) !== null) {
+            || $this->platform->state(Installer::LEAVING) !== null || $this->gatewayReplaced($settings)) {
             $this->platform->updateReport($rid, $started, ['status' => self::QUEUED, 'text_out' => 0, 'attempts' => $attempts - 1]);
-            return true; // switched off or deactivated meanwhile: it waits (shared rule F3)
+            // Switched off or deactivated meanwhile, or this run's key or address is not the forum's
+            // any more: it waits (shared rules F3, R7).
+            return true;
         }
         $key = $settings->keyFingerprint();
         $text = (string)$report['assessed_text'];
@@ -410,6 +412,19 @@ final class ReportSender
         $this->platform->log('report_refused', $answer['kod'], $pid, $this->now());
         $this->platform->setState(self::REPORT_REFUSED, ['kod' => $answer['kod'], 'at' => $this->now()]);
         return false;
+    }
+
+    /**
+     * Whether the administrator has replaced the key or the gateway's address since this run
+     * loaded its settings. A text sent under the old key could be withdrawn only under it.
+     */
+    private function gatewayReplaced(Settings $settings): bool
+    {
+        $stored = new Settings([
+            Settings::API_KEY     => $this->platform->storedSetting(Settings::API_KEY),
+            Settings::GATEWAY_URL => $this->platform->storedSetting(Settings::GATEWAY_URL),
+        ]);
+        return $stored->keyFingerprint() !== $settings->keyFingerprint() || $stored->gatewayUrl() !== $settings->gatewayUrl();
     }
 
     /**

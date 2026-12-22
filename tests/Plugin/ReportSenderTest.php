@@ -375,6 +375,42 @@ final class ReportSenderTest extends ReportTestCase
         self::assertSame(['sent', 'queued'], array_column($this->reports(), 'status'));
     }
 
+    /**
+     * The key or the address is replaced while a report without a text is on its way (nothing was
+     * relayed, so the settings page allows it): no text leaves under the old one.
+     *
+     * @dataProvider replacements
+     */
+    public function testAKeyOrAnAddressReplacedDuringARunStopsIt(array $settings, array $secrets, string $key): void
+    {
+        $this->reported('Pierwszy, bez tekstu.');
+        $this->consent();
+        $this->reported('Drugi, z tekstem.');
+        $this->gateway->requests = [];
+        $this->gateway->during = [function () use ($settings, $secrets): void {
+            $this->saveSettings($settings, $secrets);
+        }];
+        $this->runTask();
+        self::assertCount(1, $this->gateway->requests);
+        self::assertSame([], $this->forum->platform()->relayed());
+        self::assertSame(['queued', '0', '0'], [$this->reports()[1]['status'], (string)$this->reports()[1]['attempts'],
+            (string)$this->reports()[1]['text_out']]);
+
+        $this->runTask(TIME_NOW + 300);
+        self::assertSame([$key, 'Drugi, z tekstem.'], [$this->gateway->requests[1]['key'], $this->sentReports()[1]['tekst']],
+            'the next run sends it');
+        self::assertSame([hash('sha256', $key)], array_keys($this->forum->platform()->relayed()));
+    }
+
+    /** @return array<string,array{0:array<string,string>,1:array<string,string>,2:string}> */
+    public function replacements(): array
+    {
+        return [
+            'the key'     => [[], ['minos_api_key' => 'wgb2b_nowy_klucz_000000000000'], 'wgb2b_nowy_klucz_000000000000'],
+            'the address' => [['minos_gateway_url' => 'https://nowa-brama.example'], [], Forum::KEY],
+        ];
+    }
+
     /** The consent goes off and on again during a run: the text it deleted stays deleted. */
     public function testATextWithdrawnDuringARunIsNotSentThoughTheConsentIsOnAgain(): void
     {
