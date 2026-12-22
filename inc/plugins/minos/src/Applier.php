@@ -443,6 +443,7 @@ final class Applier
         return [
             'verdict'    => $qualification ?? 'nieocenione',
             'categories' => substr(implode(',', $payload['kategorie']), 0, 255),
+            'wersja'     => (string)($payload['wersja'] ?? ''),
         ] + self::signalMark($row, $payload);
     }
 
@@ -485,7 +486,7 @@ final class Applier
      * @return string|null The text; null when it differs from what was sent, cannot be read,
      *     or the row kept no digest (sent before digests were kept).
      */
-    private function sentText(array $row, array $post): ?string
+    public function sentText(array $row, array $post): ?string
     {
         $digest = (string)($row['sent_sha256'] ?? '');
         if (strlen($digest) !== 64) {

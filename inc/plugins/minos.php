@@ -34,6 +34,18 @@ $plugins->add_hook('newthread_start', 'minos_hook_form_shown');
 // The ModCP's moderation queue: the gateway's verdict at each post the plugin holds.
 $plugins->add_hook('modcp_modqueue_posts_end', 'minos_hook_modqueue_posts');
 $plugins->add_hook('modcp_modqueue_threads_end', 'minos_hook_modqueue_threads');
+// A moderator's decision about a post, wherever it is made: a report of a wrong verdict.
+$plugins->add_hook('class_moderation_approve_posts', 'minos_hook_posts_shown');
+$plugins->add_hook('class_moderation_restore_posts', 'minos_hook_posts_shown');
+$plugins->add_hook('class_moderation_approve_threads', 'minos_hook_threads_shown');
+$plugins->add_hook('class_moderation_restore_threads', 'minos_hook_threads_shown');
+$plugins->add_hook('class_moderation_unapprove_posts', 'minos_hook_posts_hidden');
+$plugins->add_hook('class_moderation_soft_delete_posts', 'minos_hook_posts_hidden');
+$plugins->add_hook('class_moderation_unapprove_threads', 'minos_hook_threads_hidden');
+$plugins->add_hook('class_moderation_soft_delete_threads', 'minos_hook_threads_hidden');
+$plugins->add_hook('class_moderation_delete_post_start', 'minos_hook_post_deletion');
+$plugins->add_hook('class_moderation_delete_thread_start', 'minos_hook_thread_deletion');
+$plugins->add_hook('datahandler_user_delete_posts', 'minos_hook_user_purged');
 // The ModCP's report list: the "last report" cell of the plugin's own reports (uid 0).
 $plugins->add_hook('modcp_reports_report', 'minos_hook_modcp_report');
 
@@ -75,7 +87,8 @@ function minos_is_installed()
 }
 
 /**
- * Removes the settings and the task; asks whether to drop the tables.
+ * Withdraws the consent to human review, then removes the settings and the task; asks whether
+ * to drop the tables.
  */
 function minos_uninstall()
 {
@@ -189,6 +202,76 @@ function minos_hook_modqueue_threads()
 function minos_hook_modcp_report()
 {
     \Minos\MyBB\Plugin::instance()->modQueue->onReportRendered();
+}
+
+/**
+ * `class_moderation_approve_posts`, `class_moderation_restore_posts`.
+ *
+ * @param array<int,int|string> $pids The posts.
+ */
+function minos_hook_posts_shown($pids)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onPosts($pids, \Minos\MyBB\Decisions::SAFE, TIME_NOW);
+}
+
+/**
+ * `class_moderation_approve_threads`, `class_moderation_restore_threads`.
+ *
+ * @param array<int,int|string> $tids The threads.
+ */
+function minos_hook_threads_shown($tids)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onThreads($tids, \Minos\MyBB\Decisions::SAFE, TIME_NOW);
+}
+
+/**
+ * `class_moderation_unapprove_posts`, `class_moderation_soft_delete_posts`.
+ *
+ * @param array<int,int|string> $pids The posts.
+ */
+function minos_hook_posts_hidden($pids)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onPosts($pids, \Minos\MyBB\Decisions::BLOCKED, TIME_NOW);
+}
+
+/**
+ * `class_moderation_unapprove_threads`, `class_moderation_soft_delete_threads`.
+ *
+ * @param array<int,int|string> $tids The threads.
+ */
+function minos_hook_threads_hidden($tids)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onThreads($tids, \Minos\MyBB\Decisions::BLOCKED, TIME_NOW);
+}
+
+/**
+ * `class_moderation_delete_post_start`.
+ *
+ * @param int|string $pid The post.
+ */
+function minos_hook_post_deletion($pid)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onPostDeletion($pid, TIME_NOW);
+}
+
+/**
+ * `class_moderation_delete_thread_start`.
+ *
+ * @param int|string $tid The thread.
+ */
+function minos_hook_thread_deletion($tid)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onThreadDeletion($tid, TIME_NOW);
+}
+
+/**
+ * `datahandler_user_delete_posts`.
+ *
+ * @param object $handler The `UserDataHandler`.
+ */
+function minos_hook_user_purged($handler)
+{
+    \Minos\MyBB\Plugin::instance()->decisions->onUserPurged($handler);
 }
 
 /**

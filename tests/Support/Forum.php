@@ -57,6 +57,9 @@ final class Forum
     /** @var RecordingTransport|null */
     public $transport;
 
+    /** @var int The plugin's clock: it stands still, and a test moves it. */
+    public $clock = 0;
+
     /**
      * @param string|null $file An SQLite file (shared with another process), or null for memory.
      */
@@ -97,7 +100,9 @@ final class Forum
      */
     public function platform(): Platform
     {
-        return new Platform($this->mybb, $this->db, $this->cache, $this->lang, MYBB_ROOT, TABLE_PREFIX);
+        return new Platform($this->mybb, $this->db, $this->cache, $this->lang, MYBB_ROOT, TABLE_PREFIX, function (): int {
+            return $this->clock;
+        });
     }
 
     /**

@@ -18,11 +18,14 @@ namespace Minos\MyBB;
  * 3. Old log entries (30 days) and rows decided long ago (30 days, with the original text
  *    of a censored post, the mask of a held one and the verdict) are forgotten — the
  *    shared retention rule A8.
+ * 4. Withdrawals of the consent, then reports of wrong verdicts, are sent
+ *    ({@see ReportSender}).
  *
  * While the plugin is switched off ("Włączona = nie") the run does none of steps 0–2: no
  * claim is given back, no failure mode applied, nothing sent — switching it off releases
  * nothing already held, and those posts stay in MyBB's queue for humans. Step 3 still runs:
- * forgetting old data is no moderation. The run notes that the plugin was off (so does a
+ * forgetting old data is no moderation; and of step 4 the withdrawals, which switching the
+ * plugin off never holds back (shared rule R6). The run notes that the plugin was off (so does a
  * deactivation, {@see Installer::deactivate}); the first run after it is switched on again
  * sends what was waiting again, with a fresh timeout, before step 1 could fail it.
  *
@@ -57,8 +60,12 @@ final class Task
     /** @var Applier */
     private $applier;
 
-    public function __construct(Platform $platform, Submitter $submitter, Applier $applier)
+    /** @var ReportSender */
+    private $reports;
+
+    public function __construct(Platform $platform, Submitter $submitter, Applier $applier, ReportSender $reports)
     {
+        $this->reports = $reports;
         $this->platform = $platform;
         $this->submitter = $submitter;
         $this->applier = $applier;
@@ -78,6 +85,7 @@ final class Task
                 $this->platform->setState(self::SWITCHED_OFF, $now);
             }
             $this->forget($now);
+            $this->reports->run($settings, $now);
             return ['timeouts' => 0, 'resent' => 0];
         }
         $this->platform->releaseStaleClaims($now - self::CLAIM_TTL_S);
@@ -110,6 +118,7 @@ final class Task
         }
 
         $this->forget($now);
+        $this->reports->run($settings, $now);
         return ['timeouts' => $timeouts, 'resent' => $resent];
     }
 

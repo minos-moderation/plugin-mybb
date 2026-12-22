@@ -3,7 +3,8 @@
 /*
  * Minos — moderacja postów: the task MyBB runs every 5 minutes (registered at install,
  * switched on by activation). It applies the failure mode to held posts that waited too
- * long for a verdict and sends again those the gateway asked to retry. The work is
+ * long for a verdict, sends again those the gateway asked to retry, and sends the reports of
+ * wrong verdicts and the withdrawals of the consent that wait. The work is
  * `Minos\MyBB\Task`; this file only hands it MyBB's task row and clock.
  */
 

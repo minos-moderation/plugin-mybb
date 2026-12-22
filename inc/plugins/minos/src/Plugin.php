@@ -37,16 +37,22 @@ final class Plugin
     /** @var ModQueue */
     public $modQueue;
 
+    /** @var Decisions */
+    public $decisions;
+
     private function __construct(Platform $platform, Gateway $gateway)
     {
         $applier = new Applier($platform);
         $this->platform = $platform;
         $this->submitter = new Submitter($platform, $gateway, $applier);
         $this->receiver = new Receiver($platform, $applier);
-        $this->task = new Task($platform, $this->submitter, $applier);
-        $this->installer = new Installer($platform);
-        $this->admin = new Admin($platform);
+        $reports = new ReportSender($platform, $gateway);
+        $consent = new Consent($platform, $reports);
+        $this->task = new Task($platform, $this->submitter, $applier, $reports);
+        $this->installer = new Installer($platform, $consent);
+        $this->admin = new Admin($platform, $consent);
         $this->modQueue = new ModQueue($platform);
+        $this->decisions = new Decisions($platform, $applier);
     }
 
     /**

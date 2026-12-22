@@ -130,9 +130,12 @@ if (!function_exists('is_moderator')) {
 
 if (!class_exists('Moderation', false)) {
     /**
-     * MyBB's `Moderation`: the six methods the plugin calls. Visibility changes as MyBB's
-     * do (`1` approved, `-1` soft-deleted; a thread's first post follows its thread); the
-     * counters MyBB rebuilds are not modelled — the calls are recorded instead.
+     * MyBB's `Moderation`: the six methods the plugin calls, and the four more its pages call
+     * for a moderator. Visibility changes as MyBB's do (`1` approved, `-1` soft-deleted; a
+     * thread's first post follows its thread), and the `class_moderation_*` hooks run where
+     * MyBB runs them: after the change, with the replies that changed or every thread asked
+     * for; before anything goes for a deletion. The counters MyBB rebuilds are not modelled —
+     * the calls are recorded instead.
      *
      * A test makes a call throw, as another plugin's `class_moderation_*` hook could, for the
      * ids in `$GLOBALS['minos_test']['throw_on']` (before any change) or `['throw_after']`
@@ -147,48 +150,66 @@ if (!class_exists('Moderation', false)) {
         /** @param array<int,int> $pids */
         public function approve_posts($pids)
         {
-            $this->record('approve_posts', $pids);
-            $this->posts($pids, 1, 0);
-            return true;
+            return $this->posts('approve', $pids, 1, [0]);
         }
 
         /** @param array<int,int> $tids */
         public function approve_threads($tids)
         {
-            $this->record('approve_threads', $tids);
-            $this->threads($tids, 1, 0);
-            return true;
+            return $this->threads('approve', $tids, 1, [0]);
         }
 
         /** @param array<int,int> $pids */
         public function unapprove_posts($pids)
         {
-            $this->record('unapprove_posts', $pids);
-            $this->posts($pids, 0, 1);
-            return true;
+            return $this->posts('unapprove', $pids, 0, [-1, 1]);
         }
 
         /** @param array<int,int> $tids */
         public function unapprove_threads($tids)
         {
-            $this->record('unapprove_threads', $tids);
-            $this->threads($tids, 0, 1);
-            return true;
+            return $this->threads('unapprove', $tids, 0, [-1, 0, 1]);
         }
 
         /** @param array<int,int> $pids */
         public function soft_delete_posts($pids)
         {
-            $this->record('soft_delete_posts', $pids);
-            $this->posts($pids, -1, null);
-            return true;
+            return $this->posts('soft_delete', $pids, -1, [0, 1]);
         }
 
         /** @param array<int,int> $tids */
         public function soft_delete_threads($tids)
         {
-            $this->record('soft_delete_threads', $tids);
-            $this->threads($tids, -1, null);
+            return $this->threads('soft_delete', $tids, -1, [-1, 0, 1]);
+        }
+
+        /** @param array<int,int> $pids */
+        public function restore_posts($pids)
+        {
+            return $this->posts('restore', $pids, 1, [-1]);
+        }
+
+        /** @param array<int,int> $tids */
+        public function restore_threads($tids)
+        {
+            return $this->threads('restore', $tids, 1, [-1]);
+        }
+
+        public function delete_post($pid)
+        {
+            global $db, $plugins;
+            $pid = $plugins->run_hooks('class_moderation_delete_post_start', $pid);
+            $db->delete_query('posts', "pid='" . (int)$pid . "'");
+            return true;
+        }
+
+        public function delete_thread($tid)
+        {
+            global $db, $plugins;
+            $tid = (int)$tid;
+            $plugins->run_hooks('class_moderation_delete_thread_start', $tid);
+            $db->delete_query('posts', "tid='" . $tid . "'");
+            $db->delete_query('threads', "tid='" . $tid . "'");
             return true;
         }
 
@@ -206,25 +227,58 @@ if (!class_exists('Moderation', false)) {
             }
         }
 
-        private function posts(array $pids, int $visible, ?int $from): void
+        /** @param array<int,int> $from The visibilities MyBB changes. */
+        private function posts(string $verb, $pids, int $visible, array $from): bool
         {
-            global $db;
-            $where = 'pid IN (' . implode(',', array_map('intval', $pids)) . ')';
-            $db->update_query('posts', ['visible' => $visible], $where . ($from === null ? '' : " AND visible='" . $from . "'"));
+            global $db, $plugins;
+            $this->record($verb . '_posts', $pids);
+            $p = TABLE_PREFIX;
+            $query = $db->query("SELECT p.pid, p.tid, t.firstpost FROM {$p}posts p LEFT JOIN {$p}threads t ON (t.tid=p.tid)"
+                . ' WHERE p.pid IN (' . implode(',', array_map('intval', $pids)) . ') AND p.visible IN (' . implode(',', $from) . ')');
+            $changed = $firsts = [];
+            while ($post = $db->fetch_array($query)) {
+                if ((int)$post['firstpost'] === (int)$post['pid']) {
+                    $firsts[] = (int)$post['tid'];
+                } else {
+                    $changed[] = $post['pid'];
+                }
+            }
+            if ($firsts !== []) {
+                $this->{$verb . '_threads'}($firsts);
+            }
+            if ($changed === [] && $firsts === []) {
+                return false;
+            }
+            if ($changed !== []) {
+                $db->update_query('posts', ['visible' => $visible], 'pid IN (' . implode(',', $changed) . ')');
+            }
+            $plugins->run_hooks('class_moderation_' . $verb . '_posts', $changed);
             $this->lastPosts();
             $this->throwFor('throw_after', $pids);
+            return true;
         }
 
-        private function threads(array $tids, int $visible, ?int $from): void
+        /** @param array<int,int> $from The visibilities MyBB changes. */
+        private function threads(string $verb, $tids, int $visible, array $from): bool
         {
-            global $db;
-            $list = implode(',', array_map('intval', $tids));
-            $only = $from === null ? '' : " AND visible='" . $from . "'";
-            $db->update_query('threads', ['visible' => $visible], 'tid IN (' . $list . ')' . $only);
-            $db->write_query('UPDATE ' . TABLE_PREFIX . "posts SET visible='" . $visible . "' WHERE pid IN (SELECT firstpost FROM "
-                . TABLE_PREFIX . 'threads WHERE tid IN (' . $list . '))' . $only);
+            global $db, $plugins;
+            $this->record($verb . '_threads', $tids);
+            $tids = array_map('intval', $tids);
+            $query = $db->simple_select('threads', 'tid, firstpost', 'tid IN (' . implode(',', $tids)
+                . ') AND visible IN (' . implode(',', $from) . ')');
+            $changed = $firsts = [];
+            while ($thread = $db->fetch_array($query)) {
+                $changed[] = (int)$thread['tid'];
+                $firsts[] = (int)$thread['firstpost'];
+            }
+            if ($changed !== []) {
+                $db->update_query('threads', ['visible' => $visible], 'tid IN (' . implode(',', $changed) . ')');
+                $db->update_query('posts', ['visible' => $visible], 'pid IN (' . implode(',', $firsts) . ')');
+                $plugins->run_hooks('class_moderation_' . $verb . '_threads', $tids);
+            }
             $this->lastPosts();
             $this->throwFor('throw_after', $tids);
+            return true;
         }
 
         /**

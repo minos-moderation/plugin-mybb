@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Minos\MyBB;
 
 /**
- * `POST {gateway}/api/v1/b2b/oceny`: sends a batch and reads the answer into one of three
+ * The gateway over HTTP. `POST {gateway}/api/v1/b2b/oceny`: sends a batch and reads the answer into one of three
  * outcomes the plugin acts on (`docs/contract.md` in `minos-moderation/client-php`):
  *
  * - {@see ACCEPTED}: `202` only, the contract's acceptance — of the items its `przyjete`
@@ -21,6 +21,9 @@ namespace Minos\MyBB;
  *   with the gateway's code or `http_<status>`. Retrying will not help; the administrator
  *   must see it.
  *
+ * And {@see tell} for the two routes of the shared rules R1–R7: a report of a wrong verdict
+ * and a withdrawal of the consent. What their answers mean is {@see ReportSender}'s.
+ *
  * What goes on the wire is the batch the caller built and the key header — the item ids
  * are `mybb:<pid>`, and no e-mail, IP address or user id is ever in an item
  * ({@see Submitter::item}). The key is never part of a result, a log or an exception.
@@ -30,6 +33,12 @@ final class Gateway
 {
     /** The route (a wire path — never renamed). */
     public const PATH = '/api/v1/b2b/oceny';
+
+    /** The route of a report of a wrong verdict. */
+    public const REPORT_PATH = '/api/v1/b2b/zgloszenia';
+
+    /** The route of a withdrawal of the consent. */
+    public const WITHDRAWAL_PATH = '/api/v1/b2b/zgloszenia/wycofanie';
 
     /** The key header (a wire label — never renamed). */
     public const KEY_HEADER = 'X-Gateway-Key';
@@ -74,12 +83,63 @@ final class Gateway
             // Text is made valid UTF-8 before it gets here, so this is a bug, not the network.
             return self::result(self::CONFIG_ERROR, 0, 'bledne_kodowanie', null, null, []);
         }
-        $answer = call_user_func($this->transport, $baseUrl . self::PATH, [
+        $answer = $this->post($baseUrl . self::PATH, $key, $body);
+        return self::classify($answer['status'], $answer['body']);
+    }
+
+    /**
+     * One request to a report route.
+     *
+     * @param string              $baseUrl The gateway's address.
+     * @param string              $path    {@see REPORT_PATH} or {@see WITHDRAWAL_PATH}.
+     * @param string              $key     The B2B key.
+     * @param array<string,mixed> $request The request's body.
+     * @return array{status:int,data:array<int|string,mixed>,kod:string,ponow_za_s:?int} The
+     *     status (0 for no answer), the decoded body, the gateway's error code, `http_<status>`
+     *     or `siec`, and its `ponow_za_s`.
+     */
+    public function tell(string $baseUrl, string $path, string $key, array $request): array
+    {
+        $body = json_encode($request, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($body === false) {
+            return ['status' => 0, 'data' => [], 'kod' => 'bledne_kodowanie', 'ponow_za_s' => null];
+        }
+        $answer = $this->post($baseUrl . $path, $key, $body);
+        $data = json_decode($answer['body'], true);
+        $error = self::error($answer['status'], $data);
+        return ['status' => $answer['status'], 'data' => is_array($data) ? $data : [], 'kod' => $error['kod'],
+            'ponow_za_s' => $error['ponow_za_s']];
+    }
+
+    /**
+     * @return array{status:int,body:string}
+     */
+    private function post(string $url, string $key, string $body): array
+    {
+        $answer = call_user_func($this->transport, $url, [
             'Content-Type: application/json; charset=utf-8',
             'Accept: application/json',
             self::KEY_HEADER . ': ' . $key,
         ], $body, self::TIMEOUT_S);
-        return self::classify((int)($answer['status'] ?? 0), (string)($answer['body'] ?? ''));
+        return ['status' => (int)($answer['status'] ?? 0), 'body' => (string)($answer['body'] ?? '')];
+    }
+
+    /**
+     * What a refusal's body says (`{"blad": {…}}`), read so that nothing unknown passes.
+     *
+     * @param int   $status  The HTTP status; 0 for no answer.
+     * @param mixed $decoded The decoded body.
+     * @return array{kod:string,ponow_za_s:?int,element:?int}
+     */
+    private static function error(int $status, $decoded): array
+    {
+        $error = is_array($decoded) && is_array($decoded['blad'] ?? null) ? $decoded['blad'] : [];
+        return [
+            'kod'        => is_string($error['kod'] ?? null) && preg_match('/^[a-z0-9_]{1,40}\z/', $error['kod'])
+                ? $error['kod'] : ($status === 0 ? 'siec' : 'http_' . $status),
+            'ponow_za_s' => is_int($error['ponow_za_s'] ?? null) && $error['ponow_za_s'] >= 0 ? $error['ponow_za_s'] : null,
+            'element'    => is_int($error['element'] ?? null) && $error['element'] >= 0 ? $error['element'] : null,
+        ];
     }
 
     /**
@@ -102,17 +162,11 @@ final class Gateway
             // every item): something else answered at its address. Retried, as no answer is.
             return self::result(self::RETRY, $status, 'http_' . $status, null, null, []);
         }
-        $error = is_array($decoded) && is_array($decoded['blad'] ?? null) ? $decoded['blad'] : [];
-        $code = is_string($error['kod'] ?? null) && preg_match('/^[a-z0-9_]{1,40}\z/', $error['kod'])
-            ? $error['kod']
-            : ($status === 0 ? 'siec' : 'http_' . $status);
-        $retryS = is_int($error['ponow_za_s'] ?? null) && $error['ponow_za_s'] >= 0 ? $error['ponow_za_s'] : null;
-        $element = is_int($error['element'] ?? null) && $error['element'] >= 0 ? $error['element'] : null;
-
+        $error = self::error($status, $decoded);
         if ($status === 0 || $status === 408 || $status === 429 || $status >= 500) {
-            return self::result(self::RETRY, $status, $code, $retryS, null, []);
+            return self::result(self::RETRY, $status, $error['kod'], $error['ponow_za_s'], null, []);
         }
-        return self::result(self::CONFIG_ERROR, $status, $code, null, $element, []);
+        return self::result(self::CONFIG_ERROR, $status, $error['kod'], null, $error['element'], []);
     }
 
     /**

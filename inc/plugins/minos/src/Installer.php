@@ -8,11 +8,13 @@ namespace Minos\MyBB;
  * The plugin's life in MyBB's plugin list: `_info`, `_install`, `_is_installed`,
  * `_uninstall`, `_activate`, `_deactivate`.
  *
- * - Install: the two tables, the settings group "Minos" (Polish titles), the task
+ * - Install: the plugin's tables, the settings group "Minos" (Polish titles), the task
  *   (switched off until activation).
  * - Activate: refreshes the settings' texts (the webhook address in them follows `bburl`)
- *   without touching their values, and switches the task on. Deactivate switches it off.
- * - Uninstall: removes the settings and the task and asks whether to drop the tables too —
+ *   without touching their values, and switches the task on. Deactivate switches it off,
+ *   after it tried to withdraw the consent to human review ({@see Consent}).
+ * - Uninstall: withdraws that consent in one request of at most 10 seconds, whatever the
+ *   answer removes the settings and the task and asks whether to drop the tables too —
  *   "No" keeps the history and the originals of censored posts.
  *
  * Setting titles live in the database, rendered in Polish at install and activation, not
@@ -36,9 +38,13 @@ final class Installer
     /** @var Platform */
     private $platform;
 
-    public function __construct(Platform $platform)
+    /** @var Consent */
+    private $consent;
+
+    public function __construct(Platform $platform, Consent $consent)
     {
         $this->platform = $platform;
+        $this->consent = $consent;
     }
 
     /**
@@ -84,8 +90,13 @@ final class Installer
     /**
      * `minos_uninstall()`. On the first (GET) request it asks about the tables and the ACP
      * ends the request; the answer comes back as a POST, with `no` for "No".
+     *
+     * Before anything goes, the consent is withdrawn while the key is still stored (shared rule
+     * R7). When the gateway does not confirm it, MyBB's own message about the uninstall says so.
+     *
+     * @param int|null $now Unix seconds (now by default).
      */
-    public function uninstall(): void
+    public function uninstall(?int $now = null): void
     {
         if ($this->platform->requestMethod() !== 'post') {
             $this->platform->acpConfirm(
@@ -94,10 +105,14 @@ final class Installer
                 $this->platform->lang('minos_uninstall_title'));
             return;
         }
+        if (!$this->consent->beforeUninstall($now ?? time())) {
+            $this->platform->addToUninstalledMessage(
+                htmlspecialchars($this->platform->lang('minos_uninstall_not_withdrawn'), ENT_QUOTES, 'UTF-8'));
+        }
         $this->platform->removeSettings();
         $this->platform->removeTask();
         $this->platform->removeState([Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN,
-            Receiver::REJECTED]);
+            Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST, Consent::NOT_SAVED]);
         if ($this->platform->input('no') === null) {
             $this->platform->dropTables();
         }
@@ -121,12 +136,25 @@ final class Installer
      * so the task's first run after activation sends again what was waiting
      * ({@see Task::run}).
      *
+     * MyBB's uninstall calls this function too, before `minos_uninstall()`, on the request that
+     * only asks its question as well: asking changes nothing, and the uninstall itself
+     * withdraws the consent, once.
+     *
      * @param int|null $now Unix seconds (now by default).
      */
     public function deactivate(?int $now = null): void
     {
+        $uninstalling = (int)$this->platform->input('uninstall') === 1;
+        if ($uninstalling && $this->platform->requestMethod() !== 'post') {
+            return;
+        }
+        // First, so that a run of the task under way sends no further report.
         if ($this->platform->state(Task::SWITCHED_OFF) === null) {
             $this->platform->setState(Task::SWITCHED_OFF, $now ?? time());
+        }
+        if (!$uninstalling && !$this->consent->beforeDeactivation($now ?? time())) {
+            $this->platform->addToDeactivatedMessage(
+                htmlspecialchars($this->platform->lang('minos_deactivate_not_withdrawn'), ENT_QUOTES, 'UTF-8'));
         }
         $this->platform->setTaskEnabled(false);
         foreach (Settings::SECRET_NAMES as $name) {
@@ -178,6 +206,8 @@ final class Installer
             Settings::NOTIFY_SUBSCRIBERS => ['notify_subscribers', 'yesno', '1'],
             Settings::FORUMS          => ['forums', 'forumselect', '-1'],
             Settings::SKIP_MODERATORS => ['skip_moderators', 'yesno', '1'],
+            // Shared rule R3: only a person switches it on, never an install or an update.
+            Settings::REPORT_CONSENT  => ['report_consent', 'yesno', '0'],
         ];
         $settings = [];
         foreach ($definitions as $name => [$short, $optionscode, $value]) {

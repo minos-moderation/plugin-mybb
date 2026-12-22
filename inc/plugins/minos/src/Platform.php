@@ -11,13 +11,16 @@ namespace Minos\MyBB;
  * `get_thread_link`, `my_substr`, `my_serialize`), its classes (`Moderation`, `postParser`, `MyLanguage`,
  * `PMDataHandler`) and its tables.
  * Every other class works through this one, so a MyBB change lands here, and the tests run
- * the real class against hand-written stand-ins for those globals (`tests/Stubs/`).
+ * the real class against hand-written stand-ins for those globals (`tests/Stubs/`). Its
+ * tables of reports and withdrawals are in {@see ReportTables}.
  *
  * The MyBB 1.8 APIs used here were checked against the MyBB 1.8.41 source; `docs/development.md`
  * lists each one. No PHP 8 syntax.
  */
 final class Platform
 {
+    use ReportTables;
+
     /** The plugin's codename (`inc/plugins/minos.php`, the language file, the task file). */
     public const CODENAME = 'minos';
 
@@ -26,6 +29,15 @@ final class Platform
 
     /** Events worth an administrator's look: codes, never content. */
     public const LOG_TABLE = 'minos_log';
+
+    /** One row per moderator's decision to report ({@see ReportTables}). */
+    public const REPORTS_TABLE = 'minos_reports';
+
+    /** One row per withdrawal of the consent. */
+    public const WITHDRAWALS_TABLE = 'minos_withdrawals';
+
+    /** The keys texts left the forum under. */
+    public const RELAYED_TABLE = 'minos_relayed';
 
     /** The settings group's name. */
     public const SETTING_GROUP = 'minos';
@@ -73,12 +85,51 @@ final class Platform
         // about (0: none yet), so a repeated delivery raises nothing twice
         // ({@see claimSupportSignal}).
         'support_rev' => 'small',
+        // What a report of a wrong verdict names (shared rule R2): the verdict's `wersja` ('' for
+        // none) and the profile the post was sent on.
+        'wersja' => 'varchar(16)', 'sent_profile' => 'varchar(40)',
+        // What a moderator last decided about the post after its verdict (`bezpieczne`,
+        // `zablokowane`, '' for nothing yet), so a decision is reported once
+        // ({@see claimDecision}).
+        'decided' => 'varchar(20)',
     ];
 
     /** The log table's columns. */
     private const LOG_COLUMNS = [
         'lid' => 'serial', 'dateline' => 'int', 'event' => 'varchar(20)',
         'code' => 'varchar(40)', 'pid' => 'int',
+    ];
+
+    /** The reports table's columns. */
+    private const REPORT_COLUMNS = [
+        'rid' => 'serial', 'pid' => 'int', 'item_id' => 'varchar(64)', 'wersja' => 'varchar(16)',
+        'from_label' => 'varchar(20)', 'from_category' => 'varchar(40)', 'to_label' => 'varchar(20)',
+        'profile' => 'varchar(40)', 'assessed_text' => 'text', 'text_sha256' => 'varchar(64)',
+        'status' => 'varchar(20)', 'outcome' => 'varchar(20)', 'error_code' => 'varchar(40)',
+        'attempts' => 'small', 'created_at' => 'int', 'started_at' => 'int', 'retry_at' => 'int',
+        // Whether the request on its way holds the text; the fingerprint of the key a text
+        // last went under, and when (0: none did, or it was withdrawn).
+        'text_out' => 'flag', 'key_fp' => 'varchar(64)', 'text_at' => 'int',
+    ];
+
+    /** The withdrawals table's columns. */
+    private const WITHDRAWAL_COLUMNS = [
+        'wid' => 'serial', 'scope' => 'varchar(20)', 'item_id' => 'varchar(64)', 'key_fp' => 'varchar(64)',
+        'status' => 'varchar(20)', 'error_code' => 'varchar(40)', 'http_status' => 'small',
+        // When the gateway first said it does not know the key (`401` `brak_klucza`).
+        'refused_at' => 'int',
+        'attempts' => 'small', 'created_at' => 'int', 'retry_at' => 'int', 'handled_at' => 'int',
+    ];
+
+    /** The columns of the table of keys texts left under. */
+    private const RELAYED_COLUMNS = ['kid' => 'serial', 'key_fp' => 'varchar(64)', 'rid' => 'int', 'relayed_at' => 'int'];
+
+    /** Every table of the plugin: its columns and its primary key. */
+    private const TABLES = [
+        self::PENDING_TABLE => [self::PENDING_COLUMNS, 'pid'], self::LOG_TABLE => [self::LOG_COLUMNS, 'lid'],
+        self::REPORTS_TABLE => [self::REPORT_COLUMNS, 'rid'],
+        self::WITHDRAWALS_TABLE => [self::WITHDRAWAL_COLUMNS, 'wid'],
+        self::RELAYED_TABLE => [self::RELAYED_COLUMNS, 'kid'],
     ];
 
     /** @var object MyBB's `$mybb`. */
@@ -102,6 +153,12 @@ final class Platform
     /** @var int|null The current user's `moderateposts` before the plugin raised it. */
     private $savedModeration;
 
+    /** @var int How many of the plugin's own `Moderation` calls are running. */
+    private $acting = 0;
+
+    /** @var callable():int The clock. */
+    private $clock;
+
     /** @var bool */
     private $langLoaded = false;
 
@@ -115,9 +172,11 @@ final class Platform
      * @param object $lang   `$lang`.
      * @param string $root   `MYBB_ROOT`.
      * @param string $prefix `TABLE_PREFIX`.
+     * @param callable|null $clock `time()` by default; the tests pass their own.
      */
-    public function __construct($mybb, $db, $cache, $lang, string $root, string $prefix)
+    public function __construct($mybb, $db, $cache, $lang, string $root, string $prefix, ?callable $clock = null)
     {
+        $this->clock = $clock ?? 'time';
         $this->mybb = $mybb;
         $this->db = $db;
         $this->cache = $cache;
@@ -135,6 +194,14 @@ final class Platform
     {
         global $mybb, $db, $cache, $lang;
         return new self($mybb, $db, $cache, $lang, MYBB_ROOT, TABLE_PREFIX);
+    }
+
+    /**
+     * The clock now, unlike `TIME_NOW`, which is when the request began.
+     */
+    public function clock(): int
+    {
+        return (int)call_user_func($this->clock);
     }
 
     // ---------------------------------------------------------------- the forum
@@ -354,13 +421,13 @@ final class Platform
      * are shown).
      *
      * @param int $pid The post.
-     * @return array{pid:int,tid:int,fid:int,visible:int,subject:string,message:string,first:bool,thread_subject:string,replyto_subject:string,poll:array{question:string,options:array<int,string>}|null}|null
+     * @return array{pid:int,tid:int,fid:int,uid:int,visible:int,subject:string,message:string,first:bool,thread_subject:string,replyto_subject:string,poll:array{question:string,options:array<int,string>}|null}|null
      *     Null when it no longer exists.
      */
     public function post(int $pid): ?array
     {
         $query = $this->db->query(
-            'SELECT p.pid, p.tid, p.fid, p.visible, p.subject, p.message, t.firstpost, t.subject AS thread_subject,'
+            'SELECT p.pid, p.tid, p.fid, p.uid, p.visible, p.subject, p.message, t.firstpost, t.subject AS thread_subject,'
             . ' r.subject AS replyto_subject,'
             . ' pl.pid AS poll_id, pl.question AS poll_question, pl.options AS poll_options, pl.numoptions AS poll_numoptions'
             . ' FROM ' . $this->prefix . 'posts p'
@@ -386,6 +453,7 @@ final class Platform
             'pid'            => (int)$row['pid'],
             'tid'            => (int)$row['tid'],
             'fid'            => (int)$row['fid'],
+            'uid'            => (int)$row['uid'],
             'visible'        => (int)$row['visible'],
             'subject'        => (string)$row['subject'],
             'message'        => (string)$row['message'],
@@ -436,12 +504,7 @@ final class Platform
      */
     public function approve(array $post): void
     {
-        $moderation = $this->moderation();
-        if ($post['first']) {
-            $moderation->approve_threads([$post['tid']]);
-        } else {
-            $moderation->approve_posts([$post['pid']]);
-        }
+        $this->moderate($post, 'approve_threads', 'approve_posts');
     }
 
     /**
@@ -452,12 +515,7 @@ final class Platform
      */
     public function softDelete(array $post): void
     {
-        $moderation = $this->moderation();
-        if ($post['first']) {
-            $moderation->soft_delete_threads([$post['tid']]);
-        } else {
-            $moderation->soft_delete_posts([$post['pid']]);
-        }
+        $this->moderate($post, 'soft_delete_threads', 'soft_delete_posts');
     }
 
     /**
@@ -468,12 +526,7 @@ final class Platform
      */
     public function unapprove(array $post): void
     {
-        $moderation = $this->moderation();
-        if ($post['first']) {
-            $moderation->unapprove_threads([$post['tid']]);
-        } else {
-            $moderation->unapprove_posts([$post['pid']]);
-        }
+        $this->moderate($post, 'unapprove_threads', 'unapprove_posts');
     }
 
     /**
@@ -650,6 +703,7 @@ final class Platform
             'claimed_at' => 0, 'claimed_from' => '', 'original_text' => '', 'sent_sha256' => '',
             'masked_text' => '', 'apply_errors' => 0, 'first_post' => '', 'rev' => 0,
             'answer' => '', 'answered_at' => 0, 'own_subject' => 0, 'support_rev' => 0,
+            'wersja' => '', 'sent_profile' => '', 'decided' => '',
         ]));
     }
 
@@ -830,7 +884,8 @@ final class Platform
             . ($ownSubject !== null ? " own_subject='" . ($ownSubject === 1 ? 1 : 0) . "'," : '')
             . " retry_at='" . $now . "', attempts='0', error_code='', verdict='', categories='',"
             . " decided_at='0', auto_published='0', claimed_at='0', claimed_from='', sent_sha256='',"
-            . " masked_text='', apply_errors='0', truncated='0', prefix_len='0', text_len='0'"
+            . " masked_text='', apply_errors='0', truncated='0', prefix_len='0', text_len='0',"
+            . " wersja='', sent_profile='', decided=''"
             . " WHERE pid='" . $pid . "' AND (status IN ('" . implode("','", Status::OPEN) . "')"
             . " OR (status='" . Status::HELD . "' AND verdict IN ('" . implode("','", Status::REVISED_REASONS) . "')))");
         return (int)$this->db->affected_rows() === 1;
@@ -1019,11 +1074,9 @@ final class Platform
     public function createTables(): void
     {
         $engine = (string)($this->db->type ?? 'mysqli');
-        $tables = [self::PENDING_TABLE => self::PENDING_COLUMNS, self::LOG_TABLE => self::LOG_COLUMNS];
-        $keys = [self::PENDING_TABLE => 'pid', self::LOG_TABLE => 'lid'];
-        foreach ($tables as $table => $columns) {
+        foreach (self::TABLES as $table => [$columns, $key]) {
             if (!$this->db->table_exists($table)) {
-                $this->db->write_query(self::createTable($engine, $this->prefix . $table, $columns, $keys[$table],
+                $this->db->write_query(self::createTable($engine, $this->prefix . $table, $columns, $key,
                     (string)$this->db->build_create_table_collation()));
                 continue;
             }
@@ -1050,7 +1103,7 @@ final class Platform
      */
     public function dropTables(): void
     {
-        foreach ([self::PENDING_TABLE, self::LOG_TABLE] as $table) {
+        foreach (array_keys(self::TABLES) as $table) {
             if ($this->db->table_exists($table)) {
                 $this->db->drop_table($table);
             }
@@ -1373,12 +1426,13 @@ final class Platform
      * Shows a message at the top of the ACP page being built.
      *
      * @param string $html The message (already escaped).
+     * @param string $type MyBB's look of it: `error` or `success`.
      */
-    public function acpMessage(string $html): void
+    public function acpMessage(string $html, string $type = 'error'): void
     {
         $page = $GLOBALS['page'] ?? null;
         if (is_object($page)) {
-            $page->extra_messages[] = ['type' => 'error', 'message' => $html];
+            $page->extra_messages[] = ['type' => $type, 'message' => $html];
         }
     }
 
@@ -1630,14 +1684,28 @@ final class Platform
     }
 
     /**
-     * @return object MyBB's `Moderation`.
+     * One call of MyBB's `Moderation` for a post, or for its thread when it opens one. While it
+     * runs, the `class_moderation_*` hooks it fires are the plugin's own doing, never a
+     * moderator's decision ({@see personDecides}), whoever's request this is.
+     *
+     * @param array{pid:int,tid:int,first:bool} $post The post ({@see post}).
      */
-    private function moderation()
+    private function moderate(array $post, string $threads, string $posts): void
     {
         if (!class_exists('Moderation', false)) {
             require_once $this->root . 'inc/class_moderation.php';
         }
-        return new \Moderation();
+        $moderation = new \Moderation();
+        $this->acting++;
+        try {
+            if ($post['first']) {
+                $moderation->{$threads}([$post['tid']]);
+            } else {
+                $moderation->{$posts}([$post['pid']]);
+            }
+        } finally {
+            $this->acting--;
+        }
     }
 
     private function requireTaskFunctions(): void
