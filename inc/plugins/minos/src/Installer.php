@@ -22,7 +22,7 @@ namespace Minos\MyBB;
 final class Installer
 {
     /** The plugin's version (MyBB's plugin list; the zip's name). */
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.1.1';
 
     /** The task's schedule: every 5 minutes. */
     public const TASK_MINUTES = '0,5,10,15,20,25,30,35,40,45,50,55';
