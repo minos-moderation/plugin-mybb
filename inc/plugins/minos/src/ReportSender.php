@@ -102,7 +102,7 @@ final class ReportSender
      * One run of the task.
      *
      * @param Settings $settings The settings.
-     * @param int      $now      Unix seconds.
+     * @param int      $now      Unix seconds: when this step starts, not the task's run.
      */
     public function run(Settings $settings, int $now): void
     {
@@ -120,7 +120,7 @@ final class ReportSender
         $this->guarded('withdraw', 0, function (): void {
             $this->withdrawWithoutConsent();
         });
-        $this->sendWithdrawals($settings, $now);
+        $this->sendWithdrawals($settings, $this->now());
         if ($settings->active()) {
             $this->textSent = false;
             $this->sendReports($settings);

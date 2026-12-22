@@ -80,6 +80,7 @@ final class Task
      */
     public function run(int $now): array
     {
+        $began = $this->platform->clock();
         $settings = new Settings($this->platform->settings());
         if (!$settings->enabled() || $this->platform->state(Installer::LEAVING) !== null) {
             if ($this->platform->state(self::SWITCHED_OFF) === null) {
@@ -119,7 +120,9 @@ final class Task
         }
 
         $this->forget($now);
-        $this->reports->run($settings, $now);
+        // The steps above may have taken minutes: a request marked as started at the run's
+        // beginning would look dead to another run, which would send the same report again.
+        $this->reports->run($settings, $now + max(0, $this->platform->clock() - $began));
         return ['timeouts' => $timeouts, 'resent' => $resent];
     }
 

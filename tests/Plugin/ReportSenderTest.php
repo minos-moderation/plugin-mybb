@@ -7,6 +7,7 @@ namespace Minos\MyBB\Tests\Plugin;
 use Minos\MyBB\Gateway;
 use Minos\MyBB\ReportSender;
 use Minos\MyBB\Settings;
+use Minos\MyBB\Status;
 use Minos\MyBB\Submitter;
 use Minos\MyBB\Tests\Support\Forum;
 use Minos\MyBB\Tests\Support\RecordingTransport;
@@ -292,6 +293,39 @@ final class ReportSenderTest extends ReportTestCase
         $this->runTask();
         self::assertSame([], $this->sentReports(), 'the other run took it');
         self::assertSame(['sent', '1'], [$this->reports()[0]['status'], (string)$this->reports()[0]['attempts']]);
+    }
+
+    /**
+     * MyBB's task lock ends after 300 seconds, however long a run takes. What the first run did
+     * before its reports, or MyBB before the run, does not make its request look dead.
+     *
+     * @dataProvider slowBeginnings
+     */
+    public function testASlowBeginningDoesNotLetAnotherRunSendTheSameReport(bool $insideTheRun): void
+    {
+        $this->reported();
+        $this->as(self::UID);
+        $waiting = $this->heldReply('Czeka na ponowienie.');
+        $this->forum->platform()->updatePending($waiting, ['status' => Status::RETRY, 'retry_at' => 0]);
+        $this->gateway->requests = [];
+        $other = $this->otherProcess();
+        $this->forum->clock = TIME_NOW + ($insideTheRun ? 0 : 290);
+        $this->gateway->during = [function () use ($insideTheRun): void {
+            $this->forum->clock += $insideTheRun ? 290 : 0;
+        }, function () use ($other): void {
+            $other['sender']->run(new Settings($this->forum->mybb->settings), TIME_NOW + 301);
+        }];
+        task_minos(['tid' => 1]);
+
+        self::assertSame([Gateway::PATH, Gateway::REPORT_PATH], array_column($this->gateway->requests, 'path'), 'the guard');
+        self::assertSame([], $other['gateway']->requests);
+        self::assertSame((string)(TIME_NOW + 290), (string)$this->reports()[0]['started_at']);
+    }
+
+    /** @return array<string,array{0:bool}> */
+    public function slowBeginnings(): array
+    {
+        return ['a slow step of the run' => [true], 'other tasks of the same request' => [false]];
     }
 
     /** A row another process deleted while its request was on its way is not written again. */

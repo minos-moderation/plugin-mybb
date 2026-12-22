@@ -22,7 +22,9 @@ require_once MYBB_ROOT . 'inc/plugins/minos/autoload.php';
 function task_minos($task)
 {
     $plugin = \Minos\MyBB\Plugin::instance();
-    $done = $plugin->task->run(TIME_NOW);
+    // `TIME_NOW` is when the request began: `task.php` run from cron with several task numbers
+    // may have spent minutes on the others.
+    $done = $plugin->task->run(max(TIME_NOW, $plugin->platform->clock()));
     $plugin->platform->taskLog($task, $plugin->platform->lang('minos_task_ran',
         (string)$done['timeouts'], (string)$done['resent']));
 }
