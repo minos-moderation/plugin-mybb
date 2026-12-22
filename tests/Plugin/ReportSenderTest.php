@@ -9,6 +9,7 @@ use Minos\MyBB\ReportSender;
 use Minos\MyBB\Settings;
 use Minos\MyBB\Status;
 use Minos\MyBB\Submitter;
+use Minos\MyBB\Task;
 use Minos\MyBB\Tests\Support\Forum;
 use Minos\MyBB\Tests\Support\RecordingTransport;
 use Minos\MyBB\Tests\Support\ReportTestCase;
@@ -360,6 +361,22 @@ final class ReportSenderTest extends ReportTestCase
         self::assertSame([], $this->forum->platform()->relayed());
         self::assertSame(['queued', '0'], [$this->reports()[1]['status'], (string)$this->reports()[1]['attempts']],
             'it waits for the next activation');
+    }
+
+    /** The same when another run, which had found the plugin on, clears the mark of F9 after it. */
+    public function testADeactivationStopsARunThoughAnotherClearedTheSwitchedOffMark(): void
+    {
+        $this->reported('Pierwszy, bez tekstu.');
+        $this->consent();
+        $this->reported('Drugi, z tekstem.');
+        $other = $this->otherProcess();
+        $this->gateway->during = [static function () use ($other): void {
+            $other['installer']->deactivate(TIME_NOW);
+            $other['platform']->setState(Task::SWITCHED_OFF, null);
+        }];
+        $this->runTask();
+        self::assertCount(1, $this->sentReports());
+        self::assertSame('queued', $this->reports()[1]['status']);
     }
 
     /** Switched off in the settings during a run: the reports not sent yet wait (F3). */

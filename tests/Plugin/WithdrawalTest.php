@@ -467,6 +467,18 @@ final class WithdrawalTest extends ReportTestCase
         self::assertCount(1, $this->sentWithdrawals(), 'never under another key');
     }
 
+    /** One of a replaced key that did relay a text waits for that key, also with the consent on. */
+    public function testAWithdrawalThatCoversATextIsNotDroppedWithItsKey(): void
+    {
+        $this->relayedText();
+        self::assertTrue($this->otherProcess()['consent']->withdrawOne((int)$this->reports()[0]['rid'], TIME_NOW));
+        $open = $this->open();
+        $this->forum->set(['minos_api_key' => self::OTHER_KEY]); // past the form
+        $this->runTask(TIME_NOW + 60);
+        self::assertCount(1, $open);
+        self::assertSame($open, $this->open());
+    }
+
     /** The same with no run since the key was replaced: nothing to send, nothing to warn about. */
     public function testADeactivationDoesNotWarnAboutAReplacedKeyThatRelayedNothing(): void
     {
