@@ -344,6 +344,12 @@ post, którego tam nie ma, wtyczka wysyła ponownie. Każda inna odpowiedź — 
 i przekierowanie — to błąd konfiguracji: tryb awaryjny od razu i komunikat z kodem w panelu
 administratora.
 
+Odpowiedź `503` z kodem `klucz_odtwarzany`, `magazyn_kluczy_nieuzgodniony` albo
+`magazyn_niedostepny` (magazyn kluczy bramy jest chwilowo niedostępny) to też tylko przerwa:
+klucz nie jest unieważniony i zostaje w ustawieniach, nie trzeba go zmieniać. Post czeka, a
+zadanie wysyła go ponownie z tym samym kluczem po czasie wskazanym przez bramę. Dziennik
+wtyczki pokazuje „Ponowienie wysyłki” z tym kodem.
+
 Gdy brama jest chwilowo przeciążona albo niedostępna (lub nie ma połączenia, połączenie
 przekroczyło czas — `408` — albo pod jej adresem odpowiada coś innego), post czeka: zadanie
 ponawia wysyłkę po czasie

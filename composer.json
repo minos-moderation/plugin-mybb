@@ -13,7 +13,7 @@
         "php": ">=7.4",
         "ext-curl": "*",
         "ext-json": "*",
-        "minos-moderation/client-php": "^0.2"
+        "minos-moderation/client-php": "^0.3"
     },
     "require-dev": {
         "ext-pdo_sqlite": "*",
