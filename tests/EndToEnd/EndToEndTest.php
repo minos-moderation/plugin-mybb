@@ -320,6 +320,110 @@ final class EndToEndTest extends TestCase
     }
 
     /**
+     * Shared rules R1–R6 over HTTP, on the mock's report routes, whose stand-in for the review
+     * keeps the texts it was given: a moderator's decision is reported; the text reaches the
+     * review only with the consent; every refusal that did not count a report, or confirm a
+     * withdrawal, is followed by the same request; and the review is empty once the consent is
+     * withdrawn, with the plugin switched off.
+     */
+    public function testTheTextReachesTheReviewOnlyWithTheConsentAndLeavesItWithTheConsent(): void
+    {
+        [$job, $pids, $review, $force] = $this->moderatedForum(['bez zgody', 'za zgodą']);
+        $forum = Forum::create($this->dir . '/forum.sqlite');
+        $statuses = static function () use ($forum): array {
+            return array_column(array_reverse($forum->platform()->recentReports(10)), 'status');
+        };
+        $at = time() + 60;
+        $job(['moderate' => [['approve_posts', [$pids[0]]]], 'task_at' => $at]);
+        self::assertSame(['sent'], $statuses(), 'the mock counted it');
+        self::assertSame([], $review(), 'without the consent no text');
+
+        $job(['set' => ['minos_report_consent' => '1'], 'moderate' => [['approve_posts', [$pids[1]]]]]);
+        foreach (['przekazanie_nieudane', 'limit_zgloszen_klucza', 'licznik_niedostepny', 'magazyn_niedostepny'] as $code) {
+            file_put_contents($force, $code);
+            $job(['task_at' => $at += 86400]);
+            self::assertSame($code, $forum->platform()->recentReports(1)[0]['error_code']);
+            self::assertSame([['sent', 'queued'], []], [$statuses(), $review()], $code);
+        }
+        unlink($force);
+        $job(['task_at' => $at += 86400]);
+        self::assertSame(['mybb:' . $pids[1] => 'Wpis za zgodą [minos:blokuj] [minos:kategoria=spam]'], $review());
+        self::assertSame(['sent', 'sent'], $statuses());
+
+        // The consent goes off in the database: the task withdraws it, switched off or not.
+        $off = ['set' => ['minos_report_consent' => '0', 'minos_enabled' => '0']];
+        foreach (['wycofanie_nieudane', 'wycofanie_niedostepne', 'limit_wycofan_klucza', 'klucz_odtwarzany', 'brak_klucza'] as $code) {
+            file_put_contents($force, $code);
+            $job($off + ['task_at' => $at += 86400]);
+            self::assertSame($code, $forum->platform()->openWithdrawals()[0]['error_code']);
+            self::assertCount(1, $review(), $code . ': the consent still stands');
+        }
+        unlink($force);
+        $job(['task_at' => $at += 86400]);
+        self::assertSame([[], [], []], [$review(), $forum->platform()->openWithdrawals(), $forum->platform()->relayed()]);
+    }
+
+    /** Shared rule R7 over HTTP: the review is empty before the key and the tables go. */
+    public function testUninstallingThePluginEmptiesTheReview(): void
+    {
+        [$job, $pids, $review, , $keys] = $this->moderatedForum(['do odinstalowania']);
+        $job(['set' => ['minos_report_consent' => '1'], 'moderate' => [['approve_posts', $pids]], 'task' => true]);
+        self::assertCount(1, $review());
+        $requests = count((array)file($keys));
+
+        $done = $job(['uninstall' => true]);
+        self::assertSame([], $review());
+        self::assertCount($requests + 1, (array)file($keys), 'one request');
+        self::assertSame('', $done['uninstalled'], 'nothing is left to tell');
+        self::assertFalse(Forum::create($this->dir . '/forum.sqlite')->db->table_exists('minos_reports'));
+    }
+
+    /**
+     * The staged forum behind the forcing router, with replies the mock blocked.
+     *
+     * @param array<int,string> $posts What tells the replies apart.
+     * @return array{0:callable,1:array<int,int>,2:callable,3:string,4:string} The forum's CLI, the
+     *     replies, what the mock's stand-in for the review holds (item id → text), the file that
+     *     forces a refusal, and the file with each request's key.
+     */
+    private function moderatedForum(array $posts): array
+    {
+        [$forumRoot, $forumEnv, $mockEnv] = $this->stage();
+        $force = $this->dir . '/force';
+        $keys = $this->dir . '/keys';
+        $port = $this->serveRouter(__DIR__ . '/fixtures/forced-router.php', $mockEnv + [
+            'MINOS_E2E_MOCK' => self::MOCK, 'MINOS_E2E_FORCE' => $force, 'MINOS_E2E_KEYS' => $keys,
+        ]);
+        $job = function (array $job) use ($forumRoot, $forumEnv): array {
+            return (array)json_decode($this->runCommand([PHP_BINARY, $forumRoot . '/forum-cli.php'], $forumEnv,
+                (string)json_encode($job)), true);
+        };
+        $posted = $job([
+            'install' => [
+                'minos_enabled'        => '1',
+                'minos_gateway_url'    => "http://127.0.0.1:{$port}",
+                'minos_api_key'        => Config::DEFAULT_KEY,
+                'minos_webhook_secret' => Config::DEFAULT_SECRET,
+            ],
+            'user'  => ['uid' => 7, 'postnum' => 1, 'moderateposts' => 0],
+            'posts' => array_map(static function (string $post): array {
+                return [false, "Wpis {$post} [minos:blokuj] [minos:kategoria=spam]"];
+            }, $posts),
+        ]);
+        $this->runCommand([PHP_BINARY, self::MOCK . '/bin/worker.php', '--once'], $mockEnv);
+        $pids = array_map('intval', array_values((array)$posted['pids']));
+        $forum = Forum::create($this->dir . '/forum.sqlite');
+        foreach ($pids as $pid) {
+            self::assertSame('zablokowane', $forum->row($pid)['verdict']);
+        }
+        $review = function (): array {
+            $file = $this->dir . '/mock/relayed.json';
+            return is_file($file) ? (array)json_decode((string)file_get_contents($file), true) : [];
+        };
+        return [$job, $pids, $review, $force, $keys];
+    }
+
+    /**
      * Shared rule F10 at the entry: whatever throws before the receiver answers — here
      * MyBB's start (`inc/init.php`), as a database failure does on PHP 8.1+ with mysqli —
      * answers `500` from the real `minos-webhook.php`, which the gateway delivers again.
