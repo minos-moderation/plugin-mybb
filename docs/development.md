@@ -31,14 +31,18 @@ The classes:
 | `Text` | Post → `tekst`: what readers see (MyBB's rendering rules, per forum), the first 3000 characters; the link signals. |
 | `TextError` | A PCRE failure inside `Text`: the text could not be read (`error: true`, never `''`). |
 | `SignalError` | The `wsparcie` report of an applied verdict could not be written: the verdict stands, the webhook answers `500`, the redelivery raises the report. |
-| `Gateway` | `POST /api/v1/b2b/oceny` over cURL; reads answers into accepted (`202` only, for the items its `przyjete` names) / retry (429, 408, 5xx, no answer, a 2xx other than 202) / config error. |
+| `ReportTables` | A trait of `Platform`, in its own file for its size: the three tables of reports and withdrawals, and what a decision reads of MyBB. |
+| `Gateway` | The gateway over cURL. `POST /api/v1/b2b/oceny`: reads answers into accepted (`202` only, for the items its `przyjete` names) / retry (429, 408, 5xx, no answer, a 2xx other than 202) / config error. `tell`: one request to a report route (R1–R7). |
 | `Submitter` | The hold (validate hooks), the submission (insert-end hooks), resubmission, edits. |
 | `Receiver` | The webhook's checklist: method, signature (`Signature::check`; a refusal counted with its reason only), payload, id, claim, apply. |
 | `Applier` | A verdict or the failure mode → approve, hold, soft-delete, or publish the masked text. |
-| `Task` | Timeouts, due retries, pruning. |
+| `Decisions` | A moderator's decision against a verdict becomes a report, once (R1, R2, R5). |
+| `ReportSender` | The task's last step: withdrawals of the consent (whatever the switch), then reports, and what each answer means (R3, R4, R6). |
+| `Consent` | Takes the consent back: the setting switched off, one post, deactivation, uninstall (R6, R7). |
+| `Task` | Timeouts, due retries, pruning, then `ReportSender`. |
 | `Installer` | Settings group, tables, task; the lifecycle functions. |
 | `ModQueue` | The ModCP's moderation queue: after each post the plugin holds, a note with its state, the verdict or reason, the categories, the 3000-character note, `wsparcie` and the kept mask. |
-| `Admin` | Masked secrets on the settings page, the ACP notice (problems, a configuration error, a 2xx other than 202 at the gateway's address, a daily limit or overload until a given time, refused signatures), the Tools → Logs page with the last 7 days' verdict figures, the posts that need a look and the `wsparcie` posts on a list of their own. |
+| `Admin` | Masked secrets on the settings page, the ACP notice (problems, a configuration error, a 2xx other than 202 at the gateway's address, a daily limit or overload until a given time, refused signatures), the Tools → Logs page with the last 7 days' verdict figures, the posts that need a look, the `wsparcie` posts and the reports of wrong verdicts on lists of their own; the key kept while its texts are not withdrawn (R7). |
 | `Plugin` | Builds the objects once per request. |
 
 ## How the plugin holds a post
@@ -170,6 +174,62 @@ but has no `</tr>` after it gets the notes at the end of the list, each naming i
 one whose template has no such field gets no note at all. Posts published with
 the mask (`censored`) are on the ACP page's list of posts that need a look. Verified on a
 live forum: `k42_modqueue`.
+
+## Reports of wrong verdicts and the consent (R1-R7)
+
+- **What a decision means.** Every page of MyBB 1.8.41 on which a moderator changes a post's
+  visibility goes through `Moderation`, so `Decisions` hears its hooks:
+  `class_moderation_approve_*` and `_restore_*` are `bezpieczne`; `_unapprove_*` and
+  `_soft_delete_*` are `zablokowane` (they run after the change, with the replies that
+  changed, or every thread asked for); `_delete_post_start` and `_delete_thread_start` too,
+  for a post that was visible or held (they run while it is still there). A thread counts as
+  its first post: hidden with other visible posts in it, it is a decision about the thread
+  and no report, as in the phpBB plugin.
+- **Whose.** `Platform::personDecides` and `Decisions::decided`: a signed-in user, a moderator
+  of the post's forum (`is_moderator`), not the post's author; not a scheduled task
+  (`IN_TASK`), not an ACP page other than Forums & Posts → Moderation Queue (pruning a banned
+  user, deleting a user or a forum, running a task by hand), not while the plugin's own
+  `Moderation` call runs (`Platform::moderate`), and not a post of a user being purged
+  (`datahandler_user_delete_posts`).
+- **Once per decision.** `minos_pending.decided` keeps the label last decided, changed by one
+  conditional `UPDATE`; a report that cannot be stored gives it back. The row also keeps the
+  verdict's `wersja` and the profile it was sent on; a row from before the update has neither
+  (`null` is sent, and the profile set now).
+- **The tables.** `minos_reports` (`queued` → `sending` → `sent` | `refused`, 30 days),
+  `minos_withdrawals` (`queued` → `done`), `minos_relayed` (that a text left under a key, by the
+  key's SHA-256 fingerprint, until a withdrawal of everything is confirmed). Activation creates
+  them; before it, decisions are left alone.
+- **Nothing is written from a copy.** A run may take minutes while an administrator withdraws
+  the consent, the plugin is deactivated or another run starts. Each request takes its row
+  with one conditional `UPDATE` (`claimReport`, `claimWithdrawal`) and records its answer with
+  another, on the row as it is then; a row that is gone stays gone.
+- **The order that guards the consent** (`ReportSender::sendReport`): the report is marked as on
+  its way with its text; then the row, the switch, the deactivation mark and the consent are
+  read from the database (`Platform::storedSetting`, never the settings loaded with the
+  request); then the text is recorded as relayed; then the request goes. A withdrawal waits
+  while such a mark is fresh (`STALE_S`), and one confirmed since the mark is asked for again.
+  The run that sent a text sends the withdrawals that waited for it itself.
+- **What counts as relayed.** Every text that left, unless the gateway's answer says it did not
+  reach the review: its own `4xx` (the contract checks a report before it relays it), or a
+  `200` with `wylaczone`, `bez_tresci` or `odrzucone`. No answer, any `5xx`, a `4xx` that is not
+  the gateway's and a process that died all count.
+- **Answers.** Only `{"wycofano": true}` in a `200` ends a withdrawal; a report's `200` is final
+  whatever it says (R4). Reports keep retry times of their own and neither start nor keep the
+  assessments' pause: the gateway gives them a pool of their own. A reason is logged when it
+  changes, not at every try. The `Retry-After` header is not read: the body carries the same
+  number.
+- **The settings form.** `admin_config_settings_change` runs before MyBB saves: the withdrawal is
+  stored first, and when it cannot be, the consent is kept on. A consent that went off without
+  the form is withdrawn by the next run (`ReportSender::withdrawWithoutConsent`). A new key, or
+  clearing it, is refused while `keyIsLocked`; the gateway's own `401 brak_klucza` to the
+  withdrawal releases it.
+- **Leaving.** Deactivation and uninstall withdraw everything in one request of at most 10 s,
+  even while a text is on its way; a confirmation then does not cover that text, so the
+  withdrawal stays open. What is left unconfirmed is logged (`withdraw_left`) and said in
+  MyBB's own message about the deactivation (the page's global `$message`) or the uninstall
+  (`$lang->success_plugin_uninstalled`). MyBB calls `minos_deactivate()` before
+  `minos_uninstall()`, on the request that only asks the question too: that one changes
+  nothing.
 
 ## What `tekst` is
 
@@ -303,7 +363,8 @@ applying for more than 5 min ─► back to claimed_from (the task)
 
 - Switched off ("Włączona = nie") or deactivated, the plugin does nothing: the webhook
   answers `404` before the signature, the task gives back no claim, applies no failure
-  mode and sends nothing (it only forgets old data), and no new post is held. What was
+  mode and sends nothing (it only forgets old data and, switched off, finishes a withdrawal
+  of the consent), and no new post is held. What was
   held stays in MyBB's queue. No usable secret: `401`.
 - A delivery whose signature `Signature::check` refuses gets a bare `401`, and the refusal
   is counted in the datacache entry `minos_signature_rejected` (`count`, the last
@@ -443,13 +504,13 @@ The rules every Minos plugin shares are client-php's `docs/plugin-behaviour.md`;
 entries above say how this plugin carries them out. As its rule D1 asks, this table maps
 every identifier to the code and the tests that implement it, to `odstępstwo: …` with the
 issue that closes or accepted it, or, for an optional rule, to `nie wdrożono, reguła opcjonalna`. The rules are
-those of the locked client, `v0.3.0`; its report rules `R1`–`R7` are not implemented.
+those of the locked client, `v0.3.0`.
 
 | Id | In short | MyBB: mechanism, or deviation |
 |---|---|---|
 | `F1` | fail-closed by default; `nieocenione`, a time-out, a verdict it cannot apply → the failure mode | `Settings::failOpen` is true only for exactly `fail-open` (the default and anything else hold); `Applier::failure` for `nieocenione`, `timeout`, `config_error`, `no_text`, `text_error`, `truncated`; a verdict it cannot apply holds (`text_changed`, `apply_error`); `SettingsTest::testSettingsThatDecidePublishingAreReadFailClosed`, `ReceiverTest::testNoVerdictFollowsTheFailureMode`, `TaskTest` |
 | `F2` | a time-out of at least 20 minutes | `Settings::timeoutS` raises less than 20 to 20 (at most 1440); the ACP field refuses less (`Installer`); counted from the `202` (`accepted_at`); `SettingsTest::testTheTimeoutIsAtLeastTwentyMinutes`, `TaskTest::testATimeoutBelowTwentyMinutesIsRaisedToTwenty`, `InstallerTest::testTheTimeoutFieldRefusesLessThanTwentyMinutes` |
-| `F3` | switched off: 404, and nothing happens | deactivated or "Włączona = nie": `Receiver::handle` answers `404` before the signature; `Submitter` holds and sends nothing; `Task::run` neither times out nor retries; nothing held is released. Only the 30-day deletion runs (A8, which the privacy notice names without a condition); `ReceiverTest::testADeactivatedPluginAnswers404AndChangesNothing`, `testASwitchedOffPluginAnswers404AndChangesNothing`, `testSwitchedOffNeitherAVerdictNorTheTaskPublishesHeldPosts`, `TaskTest::testASwitchedOffPluginSweepsNothing` |
+| `F3` | switched off: 404, and nothing happens | deactivated or "Włączona = nie": `Receiver::handle` answers `404` before the signature; `Submitter` holds and sends nothing; `Task::run` neither times out nor retries; nothing held is released. Only the 30-day deletion (A8, which the privacy notice names without a condition) and a withdrawal of the consent (R6; `WithdrawalTest::testAWithdrawalIsKeptUntilTheGatewayConfirmsAlsoSwitchedOff`) run; `ReceiverTest::testADeactivatedPluginAnswers404AndChangesNothing`, `testASwitchedOffPluginAnswers404AndChangesNothing`, `testSwitchedOffNeitherAVerdictNorTheTaskPublishesHeldPosts`, `TaskTest::testASwitchedOffPluginSweepsNothing` |
 | `F4` | 401 without a usable secret | `Settings::webhookSecret`: 16–256 visible ASCII characters after trimming, as plugin-wordpress and plugin-phpbb read it, else none, and `Receiver::handle` answers `401` before `Signature::check`; the ACP notice names it (`minos_problem_webhook_secret`); `ReceiverTest::testWithoutAUsableSecretADeliveryIs401`, `SettingsTest::testAUsableSecretIsSixteenToTwoHundredFiftySixVisibleAsciiCharacters`, `SignatureTraceTest` |
 | `F5a` | retry 429, 5xx, 408, network failures and a 2xx that accepts nothing; only `202` accepts | `Gateway::send` reads `202` (for the items its `przyjete` names) as acceptance, 429/408/5xx/no answer/another 2xx as retry; `Submitter` keeps the row `retry` with the backoff or `ponow_za_s`; `GatewayTest`, `SubmissionTest::testA2xxOtherThan202IsRetriedNotAConfigurationError`, `testA202AcceptsOnlyTheItemsItNames`, `testA408IsRetriedAsANetworkFailure`, `testA503OrNoAnswerRetriesAfterABackoff`, `EndToEndTest::testOnlyTheGatewaysAcceptanceAcceptsAPostOverHttp` |
 | `F5b` | any other 4xx is a configuration error | `Gateway` reads it as a configuration error; `Applier::failure` with `config_error`, the code logged and shown in the ACP notice (never the key or the body); `SubmissionTest::testAConfigurationErrorAppliesTheFailureModeAndIsShownToTheAdministrator`, `testASuccessAfterAConfigurationErrorClearsTheNotice` |
@@ -476,14 +537,14 @@ those of the locked client, `v0.3.0`; its report rules `R1`–`R7` are not imple
 | `A5` | a hold is the platform's own state | MyBB's own moderation path: `moderateposts` raised for the request (`Submitter::onValidate`), the post `visible = 0` in MyBB's queue; approvals and soft deletions through `Moderation` (`Platform`); `SubmissionTest::testANewReplyIsHeldAndSentOnce`, `testTheUsersModerationFlagIsRestoredAfterTheInsert` |
 | `A6` | a late verdict also applies to a post the failure mode held | `Receiver::heldOnlyForTime` and `Platform::claimTimedOut`: a post held for its timeout (`fail-closed`, `timeout`) and still in the queue gets the verdict as on time (`Applier::verdict`); a moderator's approval, deletion or edit, or an author's edit (a new revision), ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModeHeldForItsTimeout`, `testEveryLateVerdictAfterATimeoutIsAppliedAsOnTime`, `testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn`, `testOnlyAHoldForTheTimeoutTakesALateVerdict` |
 | `A7` | `wsparcie`: an active signal in the moderators' queue, whatever the verdict | a report in the ModCP's report centre (`Platform::reportForSupport`), the row on the ACP's support list; never deleted, rejected or hidden automatically. Also after a person's decision (a moderator's approval, deletion or edit, an author's edit: an older revision), with a note saying so and the post left as the person left it; once per post and revision; `SupportTest`, `EndToEndTest`, live `a7_support_after_decision` |
-| `A8` | the plugin's own data is kept 30 days; the platform's records follow the forum's rules | `Task::forget` (also while switched off): decided rows — the verdict, the categories, the original of a published censored post, the mask of a held one — 30 days after their decision (`Task::DECIDED_RETENTION_S`), log entries after 30 days; the sent text is never stored (its digest only). What outlives them, the `wsparcie` reports in MyBB's report centre, is named in the README; `TaskTest::testOldLogEntriesAndDecisionsAreForgottenAfterThirtyDays`, `testASwitchedOffPluginStillForgetsOldData` |
-| `R1` | a moderator's decision against a verdict is reported | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — the plugin sends no wrong-verdict report |
-| `R2` | what a report carries | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
-| `R3` | the text leaves only behind a consent setting, off by default | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — there is no consent setting and no report, so no text leaves the forum for review |
-| `R4` | what the plugin does with a report's answer | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
-| `R5` | one report per moderator decision | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no report is sent |
-| `R6` | a withdrawal is kept and sent again | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — no withdrawal is sent; the plugin relays no text to the review |
-| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled | odstępstwo: not implemented; minos-moderation/plugin-mybb#19 — uninstalling withdraws nothing; the plugin relays no text to the review |
+| `A8` | the plugin's own data is kept 30 days; the platform's records follow the forum's rules | `Task::forget` (also while switched off): decided rows — the verdict, the categories, the original of a published censored post, the mask of a held one — 30 days after their decision (`Task::DECIDED_RETENTION_S`), log entries after 30 days, a report of a wrong verdict 30 days after the decision whatever its state (`Platform::pruneReports`); the sent text is never stored (its digest only), but for the text a waiting report holds with the consent (R3). What outlives them, the `wsparcie` reports in MyBB's report centre, is named in the README; `TaskTest::testOldLogEntriesAndDecisionsAreForgottenAfterThirtyDays`, `testASwitchedOffPluginStillForgetsOldData` |
+| `R1` | a moderator's decision against a verdict is reported; nothing else is | `Decisions` on `Moderation`'s hooks, `Platform::personDecides` ("Reports of wrong verdicts and the consent" above); `ReportDecisionTest::testAModeratorApprovingABlockedPostIsReportedWithTheVerdictsLabels`, `testEveryWayToRestoreABlockedPostIsOneReport`, `testEveryWayToHideAPostTheGatewayLetThroughIsOneReport`, `testAPostWithoutAVerdictIsNeverReported`, `testADecisionThatAgreesWithTheVerdictIsNotReported`, `testNobodyButAModeratorOfTheForumReports`, `testThePluginsOwnStepIsNoDecisionEvenInAModeratorsRequest`, `testInTheAcpOnlyTheModerationQueueReports`, `testPostsThatGoWithTheirAuthorAreNoDecisions`, `testAThreadHiddenWithVisibleRepliesIsNoReport`, `testAPostItsAuthorTookDownIsNotReportedWhenTheBinIsEmptied`, `testAVerdictOnTheBeginningOfALongPostIsReportedOnlyWhenItBlocked`, `testSwitchedOffNoDecisionIsTakenUp`; on a live forum `LiveForumTest::testAModeratorsDecisionsAreReportedAndTheConsentIsWithdrawn`. What MyBB cannot tell (README, "Ograniczenia"): why a moderator hid a post, another plugin's change in a moderator's request, whether a post was edited since its verdict, which moderator a delayed moderation is; a held `ocenzurowane` a moderator approves is no report (R1 names only the block and the hide) |
+| `R2` | what a report carries: the item id, `wersja`, the two labels, the profile | `Applier::record` keeps `wersja`, `Submitter` `sent_profile`; `Decisions::report`, `ReportSender::body`; `ReportSenderTest::testWithoutTheConsentTheRequestCarriesLabelsOnly`, `testAVerdictWithoutAVersionOrACategoryGoesWithNulls`, `ReportDecisionTest::testAnEditStartsAFreshDecisionForTheRevisionTheVerdictWasFor`, `testTheProfileIsTheOneThePostWasAssessedOn`, `testAReportHoldsNothingAboutThePeople` |
+| `R3` | the text leaves only behind a consent setting, off by default, read when the report is sent | `minos_report_consent` (`Installer::settings`, `0`; only `1` counts); `Decisions::assessedText` (the digest of A1), `ReportSender::sendReport` (the consent and the digest again, from the database, after the report is marked as on its way); `WithdrawalTest::testTheConsentIsOffOnAFreshInstallAfterAnUpdateAndForAnythingButOne`, `testTheSettingSaysWhatIsSentAndWhere`, `ReportDecisionTest::testTheTextIsKeptOnlyWithTheConsentAndOnlyAsItWasAssessed`, `testTheConsentIsReadFromTheDatabaseAtTheDecision`, `ReportSenderTest::testWithTheConsentTheAssessedTextGoesAndIsNotKept`, `testTheConsentIsReadFromTheDatabaseWhenTheReportIsSent`, `testATextThatIsNotTheOneAssessedNeverGoes`, `testATextWithdrawnDuringARunIsNotSentThoughTheConsentIsOnAgain`, `EndToEndTest::testTheTextReachesTheReviewOnlyWithTheConsentAndLeavesItWithTheConsent` |
+| `R4` | `200` is final; `wylaczone` is no error; `odrzucone` is told; `502`, `429`, `503` are sent again | `ReportSender::sendReport`, `Admin::reportNotices`, `reportStatus`; `ReportSenderTest::testA200IsFinalAndOnlyARefusedTextIsTold`, `testAnAnswerThatDidNotCountKeepsTheSameReport`, `testThePauseDoublesUpToAnHourAndTheReportIsForgottenAfterThirtyDays`, `testARunStopsAtTheFirstAnswerThatAsksToWait`, `testAnyOtherRefusalIsToldAndNeverResent`, `testSwitchedOffAReportWaitsAndIsForgottenAfterThirtyDays`, `testAReportThatThrowsStopsNoOtherAndIsLoggedByStepOnly`, `EndToEndTest` (as R3) |
+| `R5` | one report per moderator decision; a retry is not a second report | `Platform::claimDecision` (`decided`), `claimReport`; `ReportDecisionTest::testOneReportPerDecisionAndAReversalIsANewOne`, `testADecisionAnotherRequestRecordedMeanwhileIsNotReportedAgain`, `testAReportThatCannotBeStoredIsLoggedByStepAndTheDecisionMayBeReportedLater`, `ReportSenderTest::testOverlappingRunsSendEachReportOnce`, `testOfTwoRunsThatReadTheSameRowOneSendsIt`, `testAReportDeletedMeanwhileDoesNotComeBack`, `testAReportLeftOnItsWayIsSentAgain` |
+| `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (the setting switched off; the ACP page's button for one post: `id`), `Platform::withdraw`, `ReportSender::sendWithdrawals`, `withdrawWithoutConsent`; `WithdrawalTest` (every test but R3's and R7's), `ReportSenderTest::testATextWithoutAnAnswerCountsAsRelayedAndIsWithdrawn`, `testARefusalAfterATryWithoutAnAnswerForgetsNothing`, `EndToEndTest` (as R3). odstępstwo: a withdrawal refused as an unknown key (`401` `brak_klucza`) is forgotten, with a log entry, 30 days after the first such answer, because no key can send it (`WithdrawalTest::testAWithdrawalOfAnUnknownKeyIsForgottenThirtyDaysAfterTheFirstSuchAnswer`; the phpBB plugin forgets one too); every other one stays (`testARefusedWithdrawalIsToldLoggedOnceAndOutlivesTheThirtyDays`); minos-moderation/plugin-mybb#19 |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled; a gateway that keeps refusing does not block the uninstall | `Installer::uninstall` → `Consent::beforeUninstall` (one request, 10 s, before anything goes), `Installer::deactivate` → `beforeDeactivation`, `Admin::onSettingsChange` (`ReportSender::keyIsLocked`); the README names the bound and what is left; `WithdrawalTest::testUninstallWithdrawsEverythingFirstInOneRequest`, `testAGatewayThatDoesNotConfirmNeverStopsTheUninstallAndIsLoud`, `testAskingAboutTheUninstallChangesNothing`, `testDeactivationWithdrawsWhatWasRelayedInOneRequest`, `testADeactivationTheGatewayDoesNotConfirmIsLoudAndFinishedOnActivation`, `testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt`, `testTheKeyIsNotReplacedOrClearedUntilItsTextsAreWithdrawn`, `testARevokedKeyMayBeReplaced`, `testAWithdrawalNeverGoesUnderAnotherKey`, `EndToEndTest::testUninstallingThePluginEmptiesTheReview` |
 | `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/build-zip.sh` ships `Upload/`, `README.md`, `LICENSE` and the client's `src/` only; `.github/scripts/check-release-archive.sh` refuses `composer.lock`, `tests/` and the mock gateway, on every PR (`tests.yml`, `release-archive`) and before a release (`release.yml`); the client pinned at `^0.3` with the lock at `v0.3.0`; `EndToEndTest` (the staged tree has no mock) |
 | `D1` | this file maps every identifier | `CLAUDE.md` (one line), this table, every identifier of client-php's `docs/plugin-behaviour.md` (the version the pin carries); `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | nothing to run yet: client-php ships no scenarios at the pinned version (the rule is adopted, the first scenarios come in changes of their own); the harness gets them with the tag that brings them |
@@ -501,12 +562,14 @@ hook functions MyBB would call are the ones tested:
 
 - `tests/Stubs/mybb.php`: `is_moderator`, `forum_permissions`, `rebuild_settings`,
   `fetch_next_run`, `add_task_log`, `get_post_link`, `get_thread_link`, `my_substr`,
-  `my_serialize`, `Moderation` (with MyBB's last-post update), `postParser`, `MyLanguage`,
+  `my_serialize`, `Moderation` (with MyBB's last-post update and its hooks), `postParser`, `MyLanguage`,
   `PMDataHandler`;
 - `tests/Support/`: `$db` over SQLite (`FakeDb`), `$mybb`, `$cache`, `$lang`, `$plugins`
   (with MyBB's "a truthy return replaces the arguments" rule), `$page`, and `Forum`, which
   posts through the hooks with MyBB 1.8.41's visibility rule;
-- deliveries are signed with `Minos\Client\Signature::sign`.
+- deliveries are signed with `Minos\Client\Signature::sign`;
+- the reports (`ReportTestCase`) answer from a script (`ReportTransport`), and "another process"
+  is its code run inside the fake HTTP call, or just before a write (`FakeDb::beforeNextWrite`).
 
 `tests/EndToEnd/EndToEndTest.php` stages the distributable with
 `bin/build-zip.sh --stage-only`, serves the staged forum root with PHP's built-in server
@@ -520,7 +583,8 @@ censored post published over HTTP. `fixtures/foreign-router.php` stands in for w
 answer at the gateway's address without being the gateway — a `200`, `201` or `204` whose
 body names the post, a `408` — which the mock never answers (shared rule F5a).
 `fixtures/forced-router.php` sets the mock's `X-Minos-Mock-Error` header, which the plugin
-never sends, for the key store's `503`s (shared rule F11). CI runs
+never sends, for the key store's `503`s (shared rule F11) and the refusals of the report
+routes (R4, R6). CI runs
 everything on PHP 7.4 and 8.3.
 
 `tests/Live/` is not part of that run: it needs a real MyBB 1.8.41 forum and a database,
@@ -649,6 +713,10 @@ reading the code; what the live run below goes through is verified on a real for
 | `admin_tools_action_handler`, `admin_tools_menu_logs`, `admin_tools_permissions`, `admin_load` before the module file is required | `admin/modules/tools/module_meta.php`, `admin/index.php` | `Admin` |
 | `modcp_modqueue_posts_end` / `modcp_modqueue_threads_end` (no arguments) with the page's global `$posts` / `$threads` built from `modcp_modqueue_posts_post` / `modcp_modqueue_threads_thread` (the `posts[<pid>]` / `threads[<tid>]` radio fields) | `modcp.php`, `install/resources/mybb_theme.xml` | `ModQueue`, `Platform::modQueueList`, `setModQueueList` |
 | `$page->extra_messages`, `output_header`, `output_footer` (exits), `output_confirm_action` (exits), `add_breadcrumb_item` | `admin/inc/class_page.php` | `Platform` |
+| `class_moderation_approve_posts`, `_restore_posts`, `_unapprove_posts`, `_soft_delete_posts` (the replies that changed), the same for `_threads` (every thread asked for), after the change; `class_moderation_delete_post_start`, `class_moderation_delete_thread_start` before it | `inc/class_moderation.php`, called from `modcp.php`, `moderation.php`, `editpost.php`, `inc/class_custommoderation.php`, `admin/modules/forum/moderation_queue.php` | `Decisions` |
+| `datahandler_user_delete_posts` (`$this`, `delete_uids` a comma list) before a user's posts go | `inc/datahandlers/user.php` (`delete_posts`: "Purge Spammer", a deleted account) | `Decisions::onUserPurged` |
+| `plugins.php`: `_deactivate()` runs before `_uninstall()`, on the question's GET too; the global `$message` is set before `_deactivate()`, and read from `$lang->success_plugin_uninstalled` after `_uninstall()` | `admin/modules/config/plugins.php` | `Installer`, `Platform::addToDeactivatedMessage`, `addToUninstalledMessage` |
+| a POST without a valid `my_post_key` becomes a GET before `admin_load`; `$mybb->post_code` | `admin/index.php` | `Admin::onLoad`, `Platform::postCode` |
 | tasks: the `tasks` columns, `task_<file>($task)`, `fetch_next_run`, `add_task_log`, `$cache->update_tasks()`, a comma list of minutes | `inc/functions_task.php`, `admin/modules/tools/tasks.php`, `install/resources/mysql_db_tables.php` | `Platform`, `inc/tasks/minos.php` |
 | `$lang->load($section, true, true)` with the `english` fallback, `{1}` placeholders | `inc/class_language.php` | `Platform::lang` |
 | `$cache->read('plugins')['active']` | `admin/modules/config/plugins.php` | `Platform::isPluginActive` |
@@ -703,7 +771,10 @@ moderation queue with the plugin's note after a held censored reply (verdict, ca
 mask), a blocked reply cut at 3000 characters and a blocked thread (`k42_modqueue`); a forged signature `401` and named in the ACP; switched
 off or deactivated `404`, and a deactivated plugin holds and sends nothing; a verdict
 delivered while the board is closed applied and answered `200`, though the closed board's
-page a guest gets is a `200` too (`f10_board_closed`, shared rule F10); uninstall
+page a guest gets is a `200` too (`f10_board_closed`, shared rule F10); a moderator's
+decisions in the ModCP's queue, the inline tools and `editpost.php` reported to the mock, the
+texts at its review only with the consent and gone with it (R1–R7: asserted by the run, no
+fixture key); uninstall
 "No" keeps the rows, "Yes" drops the tables. The approval inside the webhook's request
 took 36–75 ms end to end (audit measurement C-39).
 
