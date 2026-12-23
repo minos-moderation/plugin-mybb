@@ -32,7 +32,7 @@ namespace Minos\MyBB;
  *
  * And what the shared rules R1–R7 ask an administrator to know: beside the consent setting,
  * what waits to be sent and a text the review did not take; on every ACP page — also while the
- * plugin is switched off — a report the gateway refused, a withdrawal that needs a person, and
+ * plugin is switched off — a report the gateway refused, a withdrawal it did not confirm, and
  * a key that was not replaced because texts that left under it are not withdrawn; on the
  * plugin's page, the reports, each with a button that withdraws its text from the review.
  *
@@ -303,7 +303,17 @@ final class Admin
                     (string)$row['gateway'], (string)$row['error_code']);
             } elseif ($status >= 300 && $status < 500 && $status !== 408 && $status !== 429) {
                 $notices['refused'] = $this->platform->lang('minos_notice_withdraw_refused', (string)$row['error_code']);
+            } elseif ((string)$row['error_code'] !== '' || ((int)$row['attempts'] > 0 && $status !== 200)) {
+                // Sent again by itself, but a text may still be at the review (shared rule R6).
+                $notices['waiting'] = $this->platform->lang('minos_notice_withdraw_waiting',
+                    (string)$row['error_code'] !== '' ? (string)$row['error_code'] : 'error');
             }
+        }
+        $ended = $this->platform->state(ReportSender::WITHDRAW_ENDED);
+        if (is_array($ended) && (int)($ended['at'] ?? 0) > $now - Task::LOG_RETENTION_S) {
+            $reason = ($ended['kod'] ?? '') === ReportSender::OTHER_KEY ? ReportSender::OTHER_KEY : ReportSender::UNKNOWN_KEY;
+            $notices['ended'] = $this->platform->lang('minos_notice_withdraw_ended', date('Y-m-d H:i', (int)$ended['at']),
+                $reason, $this->platform->lang('minos_withdraw_ended_' . $reason));
         }
         return array_values($notices);
     }

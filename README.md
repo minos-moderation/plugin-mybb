@@ -324,11 +324,14 @@ czekają (też do 30 dni).
 **Cofnięcie zgody.** Ustawienie „nie” usuwa teksty z czekających zgłoszeń i wysyła do bramy
 wycofanie wszystkich przekazanych tekstów (zadanie MyBB, zwykle w kilka minut). Wtyczka ponawia
 je — także wyłączona — aż brama je potwierdzi; do tego czasu mówi o nim strona ustawień (przy
-zgodzie) i dziennik wtyczki. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
-przekazany. Gdy brama odrzuci wycofanie (np. zły klucz), administrator widzi komunikat, a
-wtyczka próbuje dalej co godzinę. Jedyny wyjątek: wycofanie, na które brama odpowiada, że nie
-zna klucza (`401`, `brak_klucza`), jest zapominane 30 dni po pierwszej takiej odpowiedzi, bo
-żaden klucz go już nie wyśle. Zgodę, która zniknęła z pominięciem strony ustawień (np.
+zgodzie) i dziennik wtyczki, a po każdej nieudanej próbie komunikat na każdej stronie panelu,
+z kodem odpowiedzi. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
+przekazany. Gdy brama odrzuci wycofanie, wtyczka próbuje dalej co godzinę. Wycofanie
+kończy się bez potwierdzenia tylko wtedy, gdy żaden klucz nie może go już wysłać: gdy brama
+jeszcze po 30 dniach od pierwszej takiej odpowiedzi nie zna klucza (`401`, `brak_klucza`) albo
+gdy klucza, pod którym przekazano teksty, od 30 dni nie ma w ustawieniach. Teksty zostają wtedy
+u recenzentów do końca ich okresu przechowywania, chyba że operator usługi Minos usunie je
+ręcznie; mówi o tym komunikat w panelu, przez następne 30 dni. Zgodę, która zniknęła z pominięciem strony ustawień (np.
 przywrócona kopia bazy), wycofuje najbliższy przebieg zadania.
 
 Tekst **jednego** postu wycofuje administrator przyciskiem „Wycofaj tekst ze sprawdzania”
@@ -340,9 +343,10 @@ potwierdzenie.** Klucz wycofuje tylko teksty przekazane pod nim, a unieważniony
 niczego — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania. Dlatego
 strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecnym nie są
 wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
-podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na poprzedni klucz;
-komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
-tekstu, kończy się razem z jego zmianą, a po usunięciu klucza — po 30 dniach.
+podmieniony z pominięciem strony ustawień (np. przywrócona kopia bazy) oznacza wycofanie
+wszystkiego, co przekazano pod poprzednim, także przy włączonej zgodzie. Wycofanie czeka na
+poprzedni klucz najwyżej 30 dni; komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod
+którym nie przekazano żadnego tekstu, kończy się razem z jego zmianą albo usunięciem.
 
 **Adres bramy** można zmienić: wtyczka pamięta, pod który adres wysłała każdy tekst, i tam
 wysyła jego wycofanie, z tym samym kluczem. Gdy tamten adres nie potwierdza wycofania,
@@ -479,7 +483,7 @@ numer postu — nigdy treść błędu.
 - **Zgłoszenia błędnych werdyktów** (na tej samej stronie): werdykt bramy, decyzja moderatora,
   co stało się ze zgłoszeniem i czy tekst jest u recenzentów, z przyciskiem jego wycofania.
   Komunikat na każdej stronie panelu, także przy wyłączonej wtyczce, mówi o zgłoszeniu
-  odrzuconym przez bramę, o wycofaniu zgody, które wymaga człowieka, i o kluczu, którego nie
+  odrzuconym przez bramę, o wycofaniu zgody, którego brama nie potwierdziła, i o kluczu, którego nie
   zmieniono.
 - **Werdykty z ostatnich 7 dni** (na tej samej stronie): mediana (P50) i 95. percentyl (P95)
   czasu od przyjęcia postu przez bramę (odpowiedź `202`) do doręczenia werdyktu oraz liczba
@@ -496,8 +500,8 @@ numer postu — nigdy treść błędu.
   etykiety, profil, oznaczenie wersji; bez danych autora i moderatora) jest usuwane 30 dni po
   decyzji, a tekst postu jest w nim tylko przy włączonej zgodzie i tylko do odpowiedzi bramy.
   Wycofania zgody zostają do potwierdzenia przez bramę i 30 dni po nim, a informacja, że pod
-  danym kluczem przekazano teksty (czas i skrót klucza, nigdy sam klucz ani tekst) — do
-  potwierdzonego wycofania. Tekst już przekazany do sprawdzenia przechowuje usługa Minos według
+  danym kluczem przekazano teksty (czas, adres bramy i skrót klucza, nigdy sam klucz ani tekst) — do
+  potwierdzonego albo zakończonego wycofania, także ponad 30 dni. Tekst już przekazany do sprawdzenia przechowuje usługa Minos według
   własnych zasad, nie wtyczka. Po tych 30 dniach z pracy wtyczki
   zostają w rejestrach MyBB tylko **zgłoszenia z sygnałem „wsparcie”** w panelu moderatora
   (Zgłoszona zawartość): numer postu, jego wątku i forum, chwila i komentarz wtyczki

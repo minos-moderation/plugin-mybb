@@ -189,11 +189,27 @@ trait ReportTables
      */
     public function withdraw(string $scope, string $item, string $key, string $gateway, int $now): void
     {
+        $this->queueWithdrawal($scope, $item, $key, $gateway, $now);
+        if ($scope === ReportSender::ONE) {
+            $this->db->update_query(self::REPORTS_TABLE, ['assessed_text' => ''],
+                "assessed_text<>'' AND item_id='" . $this->db->escape_string($item) . "'");
+        } else {
+            $this->dropReportTexts();
+        }
+    }
+
+    /**
+     * {@see withdraw} without deleting a waiting text: for a key that another one replaced while
+     * the consent stands. What waits goes under the new key.
+     */
+    public function queueWithdrawal(string $scope, string $item, string $key, string $gateway, int $now): void
+    {
         $one = $scope === ReportSender::ONE;
         $same = "status='" . ReportSender::QUEUED . "' AND " . $this->at($key, [$gateway])
             . ($one ? " AND scope='" . ReportSender::ONE . "' AND item_id='" . $this->db->escape_string($item) . "'" : '');
         $before = $this->rows(self::WITHDRAWALS_TABLE, $same, ['order_by' => 'wid', 'order_dir' => 'ASC']);
-        // The gateway's last answer to this key, and when it first said it does not know it.
+        // The gateway's last answer to this key, when it first said it does not know it, and
+        // since when another key is in its place.
         $known = null;
         foreach ($before as $row) {
             $known = $row['scope'] === $scope ? $row : $known;
@@ -201,18 +217,13 @@ trait ReportTables
         $this->db->insert_query(self::WITHDRAWALS_TABLE, $this->escaped([
             'scope' => $scope, 'item_id' => $one ? $item : '', 'key_fp' => $key, 'status' => ReportSender::QUEUED,
             'error_code' => (string)($known['error_code'] ?? ''), 'http_status' => (int)($known['http_status'] ?? 0),
-            'refused_at' => (int)($known['refused_at'] ?? 0), 'attempts' => 0, 'created_at' => $now, 'retry_at' => $now,
+            'refused_at' => (int)($known['refused_at'] ?? 0),
+            'waits_since' => max(array_merge([0], array_map('intval', array_column($before, 'waits_since')))), 'attempts' => 0, 'created_at' => $now, 'retry_at' => $now,
             'handled_at' => 0, 'gateway' => $gateway,
         ]));
         if ($before !== []) {
             $this->db->delete_query(self::WITHDRAWALS_TABLE,
                 "wid IN ('" . implode("','", array_map('intval', array_column($before, 'wid'))) . "')");
-        }
-        if ($one) {
-            $this->db->update_query(self::REPORTS_TABLE, ['assessed_text' => ''],
-                "assessed_text<>'' AND item_id='" . $this->db->escape_string($item) . "'");
-        } else {
-            $this->dropReportTexts();
         }
     }
 
@@ -266,8 +277,8 @@ trait ReportTables
     }
 
     /**
-     * Asks again for what was withdrawn — and confirmed — while a report with a text it covers
-     * was on its way: the text may have arrived after it (shared rule R6).
+     * Asks again for what was withdrawn — and confirmed — since a report with a text it covers
+     * left: the text may have arrived after it (shared rule R6).
      *
      * @param string $item  The report's item id.
      * @param string $key   The fingerprint of the key it went under.
@@ -278,7 +289,7 @@ trait ReportTables
     public function reopenWithdrawnSince(string $item, string $key, string $gateway, int $since, int $now): void
     {
         $done = $this->rows(self::WITHDRAWALS_TABLE, "status='" . ReportSender::DONE . "' AND "
-            . $this->at($key, [$gateway, '']) . " AND created_at>='" . $since . "' AND (scope='" . ReportSender::ALL
+            . $this->at($key, [$gateway, '']) . " AND handled_at>='" . $since . "' AND (scope='" . ReportSender::ALL
             . "' OR item_id='" . $this->db->escape_string($item) . "')", []);
         foreach (array_unique(array_column($done, 'scope')) as $scope) {
             $this->withdraw((string)$scope, $item, $key, $gateway, $now);
@@ -295,6 +306,14 @@ trait ReportTables
     {
         $this->db->insert_query(self::RELAYED_TABLE, $this->escaped(['key_fp' => $key, 'rid' => $rid, 'relayed_at' => $at,
             'gateway' => $gateway]));
+    }
+
+    /**
+     * The newest record of {@see markRelayed}: a higher one later means that a text left since.
+     */
+    public function lastRelayed(): int
+    {
+        return (int)$this->db->fetch_field($this->db->simple_select(self::RELAYED_TABLE, 'MAX(kid) AS kid'), 'kid');
     }
 
     /**

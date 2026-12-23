@@ -118,6 +118,8 @@ final class Platform
         'status' => 'varchar(20)', 'error_code' => 'varchar(40)', 'http_status' => 'small',
         // When the gateway first said it does not know the key (`401` `brak_klucza`).
         'refused_at' => 'int',
+        // When a run first found another key in this one's place (0: the key is set).
+        'waits_since' => 'int',
         'attempts' => 'small', 'created_at' => 'int', 'retry_at' => 'int', 'handled_at' => 'int',
         // The address the texts went to: the withdrawal goes there, whatever is set since.
         'gateway' => 'text',
