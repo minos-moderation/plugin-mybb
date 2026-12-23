@@ -27,7 +27,7 @@ namespace Minos\MyBB;
  * set since ({@see place}). A key another one replaced is withdrawn like a consent. It ends
  * without a confirmation, and the administrator is told what stays at the review, when the
  * gateway does not know the key (`401` `brak_klucza`) and still says so 30 days after it first
- * did; and 30 days after a run first found the key gone from the settings. One that covers no
+ * did; and 30 days after a run first found the key, or the address, gone from the settings. One that covers no
  * text ends with its key ({@see dropVoidWithdrawals}).
  *
  * A run may take minutes, while an administrator withdraws the consent or another run starts:
@@ -68,11 +68,23 @@ final class ReportSender
     /** In `error_code` (and the log): the withdrawal waits for the key its texts left under. */
     public const OTHER_KEY = 'inny_klucz';
 
+    /** Why a withdrawal ended: the address its texts went to was replaced, and never confirmed. */
+    public const OTHER_GATEWAY = 'inny_adres';
+
+    /** Why a withdrawal ends without a confirmation. */
+    public const ENDS = [self::UNKNOWN_KEY, self::OTHER_KEY, self::OTHER_GATEWAY];
+
     /**
-     * The state key of the last withdrawal of a text that ended unconfirmed: `['kod' =>`
-     * {@see UNKNOWN_KEY} or {@see OTHER_KEY}`, 'at' => moment]`, for the ACP.
+     * The state key of the last withdrawal of a text that ended unconfirmed: `['kod' =>` one of
+     * {@see ENDS}`, 'at' => moment]`, for the ACP.
      */
     public const WITHDRAW_ENDED = 'withdraw_ended';
+
+    /**
+     * The state key of the last `401` `brak_klucza` of the gateway that is set, to a post, a
+     * report or a withdrawal: `['key_fp' => fingerprint, 'at' => moment]` ({@see keyIsLocked}).
+     */
+    public const KEY_REFUSED = 'key_refused';
 
     /**
      * The state key ({@see Platform::state}) of the last report the gateway refused for good:
@@ -152,8 +164,8 @@ final class ReportSender
      *
      * @param Settings $settings   The settings.
      * @param int      $now        Unix seconds.
-     * @param bool     $lastChance One request now for each address texts went to and the one set
-     *     (at most {@see LAST_CHANCE}), due or not, and even while a report with a text is on its
+     * @param bool     $lastChance One request now for the address that is set, first, and for each
+     *     other one texts went to (at most {@see LAST_CHANCE}), due or not, and even while a report with a text is on its
      *     way: the plugin is being deactivated or uninstalled, and no later run may come. A
      *     confirmation does not cover that text, so the withdrawal then stays open
      *     ({@see sendWithdrawal}).
@@ -171,8 +183,10 @@ final class ReportSender
                     $this->waitForItsKey($row);
                     continue;
                 }
-                if ((int)$row['waits_since'] > 0) {
-                    $this->platform->updateWithdrawal((int)$row['wid'], ['waits_since' => 0]);
+                // Counted while another address is in this one's place; no usable one is no other.
+                $elsewhere = self::isElsewhere($row, $settings);
+                if ($elsewhere !== ((int)$row['waits_since'] > 0) && $settings->gatewayUrl() !== null) {
+                    $this->platform->updateWithdrawal((int)$row['wid'], ['waits_since' => $elsewhere ? $this->now() : 0]);
                 }
                 $url = (string)$row['gateway'] !== '' ? (string)$row['gateway'] : $settings->gatewayUrl();
                 if ($url !== null) {
@@ -180,6 +194,13 @@ final class ReportSender
                 }
             }
             $open = array_merge($open[self::ALL], $open[self::ONE]);
+            if ($lastChance) {
+                // The address that is set first: it is always asked (shared rule R7).
+                $set = array_filter($open, static function (array $row) use ($settings): bool {
+                    return $row['url'] === $settings->gatewayUrl();
+                });
+                $open = array_merge($set, array_diff_key($open, $set));
+            }
             $sent = 0;
             $done = []; // the addresses that asked to wait, or had their last chance
             foreach ($open as $row) {
@@ -219,10 +240,11 @@ final class ReportSender
      */
     private function waitForItsKey(array $row): void
     {
-        if ((int)$row['waits_since'] > 0) {
+        $since = (int)$row['waits_since']; // set already when its address was replaced before
+        if ($since > 0 && ($row['error_code'] === self::OTHER_KEY || self::isHopeless($row))) {
             return;
         }
-        $this->platform->updateWithdrawal((int)$row['wid'], ['waits_since' => $this->now()]
+        $this->platform->updateWithdrawal((int)$row['wid'], ['waits_since' => $since > 0 ? $since : $this->now()]
             + (self::isHopeless($row) ? [] : ['error_code' => self::OTHER_KEY]));
         $this->platform->log('withdraw_waits', self::OTHER_KEY, 0, $this->now());
     }
@@ -239,11 +261,38 @@ final class ReportSender
     }
 
     /**
+     * Whether a withdrawal is for an address another one has replaced.
+     *
+     * @param array<string,mixed> $row The withdrawal.
+     */
+    private static function isElsewhere(array $row, Settings $settings): bool
+    {
+        $url = $settings->gatewayUrl();
+        return $url !== null && (string)$row['gateway'] !== '' && $row['gateway'] !== $url;
+    }
+
+    /**
+     * Notes that the gateway that is set does not know the forum's key ({@see KEY_REFUSED}).
+     *
+     * @param Settings $settings What the request was sent with.
+     * @param int      $status   The answer's HTTP status.
+     * @param string   $code     Its `kod`.
+     * @param int      $now      Unix seconds.
+     */
+    public static function noteRefusedKey(Platform $platform, Settings $settings, int $status, string $code, int $now): void
+    {
+        if ($status === 401 && $code === self::UNKNOWN_KEY) {
+            $platform->setState(self::KEY_REFUSED, ['key_fp' => $settings->keyFingerprint(), 'at' => $now]);
+        }
+    }
+
+    /**
      * Whether a key must not be replaced: texts left under it and no withdrawal of them was
-     * confirmed, and only this key can withdraw them (shared rules R6, R7). A key the gateway has
-     * once answered a withdrawal it does not know is not locked, whatever it answered since — a
-     * forum with a revoked key needs its new one, and the withdrawal goes on for the old — unless
-     * a text left under it after that answer.
+     * confirmed, and only this key can withdraw them (shared rules R6, R7). Not locked is a key
+     * that the gateway that is set has once refused as unknown ({@see KEY_REFUSED}), whatever it
+     * answered since and wherever the texts went: a forum with a revoked key needs its new one,
+     * and the withdrawals go on for the old. A refusal of a replaced address counts for that
+     * address alone. A text that left after the refusal locks the key again.
      *
      * @param Platform $platform The forum.
      * @param string   $key      The key's fingerprint.
@@ -253,12 +302,14 @@ final class ReportSender
         if ($key === '' || !$platform->reportTablesExist()) {
             return false;
         }
+        $noted = $platform->state(self::KEY_REFUSED);
+        $everywhere = is_array($noted) && ($noted['key_fp'] ?? null) === $key ? (int)($noted['at'] ?? 0) : 0;
         $refused = [];
         foreach ($platform->openWithdrawals() as $row) {
             $refused[self::place($row)] = max($refused[self::place($row)] ?? 0, (int)$row['refused_at']);
         }
         foreach ($platform->relayed() as $place => $text) {
-            if ($text['key_fp'] === $key && $text['at'] > ($refused[$place] ?? 0)) {
+            if ($text['key_fp'] === $key && $text['at'] > max($everywhere, $refused[$place] ?? 0)) {
                 return true;
             }
         }
@@ -307,17 +358,23 @@ final class ReportSender
         $cutoff = $this->now() - Task::DECIDED_RETENTION_S;
         $this->platform->pruneReports($cutoff);
         $this->dropVoidWithdrawals($this->now());
-        $key = $this->storedGateway()->keyFingerprint();
+        $stored = $this->storedGateway();
         foreach ($this->platform->openWithdrawals() as $row) {
-            // The key is gone from the settings: no request can bring an answer any more.
-            if ($row['key_fp'] !== $key && (int)$row['waits_since'] > 0 && (int)$row['waits_since'] < $cutoff) {
+            if ((int)$row['waits_since'] === 0 || (int)$row['waits_since'] >= $cutoff) {
+                continue;
+            }
+            if ($row['key_fp'] !== $stored->keyFingerprint()) {
+                // The key is gone from the settings: no request can bring an answer any more.
                 $this->end($row, self::OTHER_KEY);
+            } elseif (self::isElsewhere($row, $stored)) {
+                // Asked for 30 days at an address nobody uses any more.
+                $this->end($row, self::OTHER_GATEWAY);
             }
         }
     }
 
     /**
-     * Ends a withdrawal no key can send, unconfirmed: what it covers stays at the review, so the
+     * Ends a withdrawal nothing can confirm any more, unconfirmed: what it covers stays at the review, so the
      * administrator is told ({@see WITHDRAW_ENDED}).
      *
      * @param array<string,mixed> $row    The withdrawal.
@@ -402,6 +459,9 @@ final class ReportSender
             $this->platform->log($wait ? 'withdraw_retry' : 'withdraw_refused', $answer['kod'], 0, $this->now());
         }
         $unknown = $answer['status'] === 401 && $answer['kod'] === self::UNKNOWN_KEY;
+        if ($row['url'] === $settings->gatewayUrl()) {
+            self::noteRefusedKey($this->platform, $settings, $answer['status'], $answer['kod'], $this->now());
+        }
         $refusedAt = (int)$row['refused_at'];
         if ($refusedAt === 0 && $unknown) {
             $refusedAt = $this->now();
@@ -488,6 +548,7 @@ final class ReportSender
         $answer = $this->gateway->tell($url, Gateway::REPORT_PATH,
             (string)$settings->apiKey(), self::body($report, $text));
 
+        self::noteRefusedKey($this->platform, $settings, $answer['status'], $answer['kod'], $this->now());
         $final = $answer['status'] === 200;
         $outcome = $final && in_array($answer['data']['przekazanie'] ?? null, self::OUTCOMES, true)
             ? (string)$answer['data']['przekazanie'] : '';

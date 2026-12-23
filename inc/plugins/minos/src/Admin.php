@@ -311,7 +311,7 @@ final class Admin
         }
         $ended = $this->platform->state(ReportSender::WITHDRAW_ENDED);
         if (is_array($ended) && (int)($ended['at'] ?? 0) > $now - Task::LOG_RETENTION_S) {
-            $reason = ($ended['kod'] ?? '') === ReportSender::OTHER_KEY ? ReportSender::OTHER_KEY : ReportSender::UNKNOWN_KEY;
+            $reason = in_array($ended['kod'] ?? null, ReportSender::ENDS, true) ? (string)$ended['kod'] : ReportSender::UNKNOWN_KEY;
             $notices['ended'] = $this->platform->lang('minos_notice_withdraw_ended', date('Y-m-d H:i', (int)$ended['at']),
                 $reason, $this->platform->lang('minos_withdraw_ended_' . $reason));
         }

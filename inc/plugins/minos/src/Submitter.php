@@ -618,6 +618,7 @@ final class Submitter
         // A configuration error. When the gateway names the one item it refused in a batch
         // of several, only that item gets the failure mode; the others go again next run.
         $this->platform->log('config_error', $result['kod'], (int)$batch[0]['row']['pid'], $now);
+        ReportSender::noteRefusedKey($this->platform, $settings, (int)$result['status'], (string)$result['kod'], $now);
         $element = $result['element'];
         foreach ($batch as $position => $entry) {
             if ($element !== null && count($batch) > 1 && $position !== $element) {

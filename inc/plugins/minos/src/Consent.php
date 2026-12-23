@@ -101,8 +101,8 @@ final class Consent
 
     /**
      * Before the plugin's settings and tables go (shared rule R7): everything is withdrawn, in
-     * one request of at most {@see Gateway::TIMEOUT_S} seconds for each address texts went to
-     * and the one set ({@see ReportSender::LAST_CHANCE}), while the key is still stored.
+     * one request of at most {@see Gateway::TIMEOUT_S} seconds for the address that is
+     * set, first, and each other one texts went to ({@see ReportSender::LAST_CHANCE}), while the key is still stored.
      * It never stops the uninstall.
      *
      * With a key set it always asks, also with the consent off, no text recorded as relayed, or
@@ -147,8 +147,8 @@ final class Consent
     }
 
     /**
-     * Queues the withdrawal of everything for every place a text left for, those first, and for
-     * the current key and address. Every waiting report loses its text.
+     * Queues the withdrawal of everything for the current key and address, and for every place a
+     * text left for. Every waiting report loses its text.
      */
     private function withdrawEverything(int $now): void
     {
@@ -156,7 +156,7 @@ final class Consent
         $places = $this->platform->relayed();
         if ($settings->keyFingerprint() !== '') {
             $current = ['key_fp' => $settings->keyFingerprint(), 'gateway' => (string)$settings->gatewayUrl()];
-            $places += [ReportSender::place($current) => $current];
+            $places = [ReportSender::place($current) => $current] + $places;
         }
         foreach ($places as $place) {
             $this->platform->withdraw(ReportSender::ALL, '', $place['key_fp'], $place['gateway'], $now);

@@ -653,10 +653,10 @@ final class WithdrawalTest extends ReportTestCase
         $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
         $this->gateway->requests = [];
         $this->saveSettings([Settings::REPORT_CONSENT => '0']);
-        $this->gateway->withdrawals = [ReportTransport::silence()];
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
         $now = time();
         $this->runTask($now);
-        self::assertSame([[self::GATEWAY, Forum::KEY], [self::OTHER_GATEWAY, Forum::KEY]], $this->whereTo(),
+        self::assertSame([[self::OTHER_GATEWAY, Forum::KEY], [self::GATEWAY, Forum::KEY]], $this->whereTo(),
             'and no wait of one gateway holds the other\'s');
         self::assertSame([self::GATEWAY], array_column($this->forum->platform()->relayed(), 'gateway'));
         self::assertTrue(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
@@ -717,9 +717,9 @@ final class WithdrawalTest extends ReportTestCase
         $this->relayedText();
         $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
         $this->gateway->requests = [];
-        $this->gateway->withdrawals = [ReportTransport::silence()];
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
         $this->uninstall(true);
-        self::assertSame([[self::GATEWAY, Forum::KEY], [self::OTHER_GATEWAY, Forum::KEY]], $this->whereTo());
+        self::assertSame([[self::OTHER_GATEWAY, Forum::KEY], [self::GATEWAY, Forum::KEY]], $this->whereTo());
         self::assertStringContainsString('UWAGA', (string)$this->forum->lang->success_plugin_uninstalled);
         self::assertSame([self::GATEWAY], array_column($this->forum->platform()->openWithdrawals(), 'gateway'));
     }
@@ -731,7 +731,135 @@ final class WithdrawalTest extends ReportTestCase
         }
         $this->uninstall(true);
         self::assertCount(ReportSender::LAST_CHANCE, $this->gateway->requests);
+        self::assertSame(self::GATEWAY, $this->gateway->requests[0]['url'], 'the one that is set is always asked');
         self::assertStringContainsString('UWAGA', (string)$this->forum->lang->success_plugin_uninstalled);
+    }
+
+    /** Nobody answers at the address any more: 30 days after it was replaced, and says so. */
+    public function testAReplacedAddressThatNeverConfirmsEndsLoudlyAfterThirtyDays(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::withdrawn()] + array_fill(0, 9, ReportTransport::silence());
+        $now = time();
+        $this->runTask($now);
+        $this->runTask($now + 30 * 86400);
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertStringContainsString('pod poprzednim adresem bramy, ' . self::GATEWAY, $this->notice());
+        self::assertCount(3, $this->sentWithdrawals(), 'the guard: asked for again there');
+
+        $this->runTask($now + 30 * 86400 + 1);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+        self::assertContains(['withdraw_dropped', 'inny_adres'], $this->events());
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        $this->saysItEnded('inny_adres', $now + 30 * 86400 + 1);
+    }
+
+    /** Set again in time: its days are not counted on. */
+    public function testAnAddressThatComesBackIsAskedWithoutAnEnd(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->consent('0');
+        $this->gateway->withdrawals = array_fill(0, 9, ReportTransport::silence());
+        $this->runTask(time());
+        $this->saveSettings(['minos_gateway_url' => self::GATEWAY]);
+        $this->runTask(time() + 29 * 86400);
+        $this->runTask(time() + 40 * 86400);
+        self::assertSame([['wszystkie', '']], $this->open());
+    }
+
+    // ---------------------------------------------------------------- a revoked key and its lock (R6)
+
+    /** One address never answers, and the gateway that is set does not know the key: a new one is taken at once. */
+    public function testADeadOldAddressDoesNotKeepARevokedKeyLocked(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->relayedText('Tekst pod nowym adresem.');
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [RecordingTransport::refused(401, 'brak_klucza'), ReportTransport::silence()];
+        $now = time();
+        $this->runTask($now);
+        self::assertSame([self::OTHER_GATEWAY, self::GATEWAY], array_column(array_slice($this->gateway->requests, -2), 'url'),
+            'the guard: which answered what');
+        $this->takesANewKey();
+
+        $this->runTask($now + 60);
+        self::assertCount(2, $this->open(), 'both go on for the old key');
+        $this->runTask($now + 60 + 30 * 86400 + 1);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+        self::assertStringContainsString('zakończyło się bez potwierdzenia', $this->notice());
+    }
+
+    /**
+     * A mistyped address may have got a text; the right one confirmed the withdrawal, and later
+     * the key was revoked: nothing is left to withdraw there, but it answers about the key.
+     */
+    public function testAMistypedAddressDoesNotKeepARevokedKeyLocked(): void
+    {
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->gateway->reports = [ReportTransport::silence()];
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::GATEWAY]);
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
+        $this->runTask(time());
+        self::assertSame([self::OTHER_GATEWAY], array_column($this->forum->platform()->openWithdrawals(), 'gateway'),
+            'the guard: the right one confirmed');
+        $this->refusesANewKey();
+
+        $this->as(self::UID);
+        $this->gateway->posts = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->heldReply('Post pod unieważnionym kluczem.');
+        $this->takesANewKey();
+        self::assertSame([['wszystkie', '']], $this->open());
+    }
+
+    /** The consent stands, and a report is what meets the refusal: nothing has to be switched off. */
+    public function testAReportRefusedForItsKeyUnlocksItWithTheConsentOn(): void
+    {
+        $this->relayedText();
+        $this->refusesANewKey();
+        $this->reported('Drugi tekst.');
+        $this->gateway->reports = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask(TIME_NOW + 60);
+        $this->takesANewKey();
+
+        $this->runTask(TIME_NOW + 120);
+        self::assertSame([['wszystkie', '']], $this->open(), 'the new key is a leaving for the old one');
+        self::assertSame([self::fingerprint()], array_column($this->forum->platform()->openWithdrawals(), 'key_fp'));
+        self::assertSame('1', $this->forum->platform()->storedSetting(Settings::REPORT_CONSENT));
+        $this->runTask(TIME_NOW + 120 + 30 * 86400 + 1);
+        self::assertSame([], $this->open());
+        self::assertStringContainsString('kod: inny_klucz', $this->notice());
+    }
+
+    public function testATextThatLeftAfterTheRefusalLocksTheKeyAgain(): void
+    {
+        $this->relayedText();
+        $this->as(self::UID);
+        $this->gateway->posts = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->heldReply('Post odrzucony.');
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        self::assertTrue($this->locked(self::OTHER_KEY), 'the refusal says nothing about another key');
+        $this->reported('Tekst po powrocie klucza.');
+        $this->runTask(TIME_NOW + 60);
+        $this->refusesANewKey();
+    }
+
+    /** A replaced address knows nothing about the key at the gateway that is set. */
+    public function testARefusalFromAReplacedAddressUnlocksNothingElse(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->relayedText('Tekst pod nowym adresem.');
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::silence(), RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask(time());
+        self::assertSame(self::GATEWAY, end($this->gateway->requests)['url'], 'the guard: the old one refused it');
+        $this->refusesANewKey();
     }
 
     /** Nothing was sent to the address that is gone: nothing is there to withdraw. */
@@ -1205,6 +1333,25 @@ final class WithdrawalTest extends ReportTestCase
         minos_uninstall();
         $this->forum->mybb->input = [];
         $this->forum->mybb->request_method = 'get';
+    }
+
+    private function takesANewKey(): void
+    {
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(self::OTHER_KEY, $this->forum->mybb->settings['minos_api_key']);
+    }
+
+    private function refusesANewKey(): void
+    {
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(Forum::KEY, $this->forum->mybb->settings['minos_api_key']);
+    }
+
+    /** Whether a key with a text at the gateway that is set would be locked. */
+    private function locked(string $key): bool
+    {
+        $this->forum->platform()->markRelayed(self::fingerprint($key), self::GATEWAY, 1, TIME_NOW);
+        return ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint($key));
     }
 
     /** @return array<int,array{0:string,1:string}> The address and the key of each request. */

@@ -23,6 +23,9 @@ final class ReportTransport
     /** @var array<int,array{status:int,body:string}|\Throwable> The next answers to withdrawals, in order. */
     public $withdrawals = [];
 
+    /** @var array<int,array{status:int,body:string}|\Throwable> The next answers to posts, in order. */
+    public $posts = [];
+
     /** @var array<int,callable> Work done during the next requests, one each. */
     public $during = [];
 
@@ -45,9 +48,9 @@ final class ReportTransport
         if ($path === Gateway::REPORT_PATH) {
             $answer = array_shift($this->reports) ?? self::counted(isset($decoded['tekst']) ? 'przekazane' : 'bez_tresci');
         } elseif ($path === Gateway::WITHDRAWAL_PATH) {
-            $answer = array_shift($this->withdrawals) ?? ['status' => 200, 'body' => '{"wycofano": true}'];
+            $answer = array_shift($this->withdrawals) ?? self::withdrawn();
         } else {
-            $answer = RecordingTransport::answerTo($body);
+            $answer = array_shift($this->posts) ?? RecordingTransport::answerTo($body);
         }
         if ($answer instanceof \Throwable) {
             throw $answer;
@@ -59,6 +62,12 @@ final class ReportTransport
     public static function counted(string $outcome): array
     {
         return ['status' => 200, 'body' => (string)json_encode(['zliczone' => true, 'przekazanie' => $outcome])];
+    }
+
+    /** @return array{status:int,body:string} The gateway's `200` to a withdrawal. */
+    public static function withdrawn(): array
+    {
+        return ['status' => 200, 'body' => '{"wycofano": true}'];
     }
 
     /** @return array{status:int,body:string} No answer. */

@@ -327,9 +327,10 @@ je — także wyłączona — aż brama je potwierdzi; do tego czasu mówi o nim
 zgodzie) i dziennik wtyczki, a po każdej nieudanej próbie komunikat na każdej stronie panelu,
 z kodem odpowiedzi. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
 przekazany. Gdy brama odrzuci wycofanie, wtyczka próbuje dalej co godzinę. Wycofanie
-kończy się bez potwierdzenia tylko wtedy, gdy żaden klucz nie może go już wysłać: gdy brama
+kończy się bez potwierdzenia tylko wtedy, gdy nie ma już na co czekać: gdy brama
 jeszcze po 30 dniach od pierwszej takiej odpowiedzi nie zna klucza (`401`, `brak_klucza`) albo
-gdy klucza, pod którym przekazano teksty, od 30 dni nie ma w ustawieniach. Teksty zostają wtedy
+gdy klucza, pod którym przekazano teksty, albo adresu bramy, pod który je wysłano, od 30 dni
+nie ma w ustawieniach. Teksty zostają wtedy
 u recenzentów do końca ich okresu przechowywania, chyba że operator usługi Minos usunie je
 ręcznie; mówi o tym komunikat w panelu, przez następne 30 dni. Zgodę, która zniknęła z pominięciem strony ustawień (np.
 przywrócona kopia bazy), wycofuje najbliższy przebieg zadania.
@@ -342,7 +343,8 @@ decyzji moderatora.
 potwierdzenie.** Klucz wycofuje tylko teksty przekazane pod nim, a unieważniony nie wycofa
 niczego — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania. Dlatego
 strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecnym nie są
-wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
+wycofane — chyba że brama ustawiona w ustawieniach choć raz odpowiedziała (na post,
+zgłoszenie albo wycofanie), że obecnego klucza nie zna; wtedy nowy klucz możesz wpisać od razu. Klucz
 podmieniony z pominięciem strony ustawień (np. przywrócona kopia bazy) oznacza wycofanie
 wszystkiego, co przekazano pod poprzednim, także przy włączonej zgodzie. Wycofanie czeka na
 poprzedni klucz najwyżej 30 dni; komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod
@@ -351,7 +353,8 @@ którym nie przekazano żadnego tekstu, kończy się razem z jego zmianą albo u
 **Adres bramy** można zmienić: wtyczka pamięta, pod który adres wysłała każdy tekst, i tam
 wysyła jego wycofanie, z tym samym kluczem. Gdy tamten adres nie potwierdza wycofania,
 komunikat w panelu podaje go i ostatnią odpowiedź; jeśli już nie działa, o wycofanie trzeba
-poprosić operatora usługi Minos, a klucza nie da się do tego czasu zmienić w panelu.
+poprosić operatora usługi Minos. Wtyczka ponawia je tam przez 30 dni od zmiany adresu, a potem
+kończy bez potwierdzenia i mówi o tym.
 
 ## Powiadomienia subskrybentów
 
@@ -582,8 +585,8 @@ w instrukcji instalacji.
 wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko, także przy wyłączonej zgodzie (gdy
 ustawiony jest klucz): wysyła jedno zapytanie, zanim
 cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund** (jeśli zmieniano adres bramy —
-po jednym zapytaniu pod każdy adres, do którego wysłano teksty, i pod obecny; razem najwyżej
-trzy). Nie blokuje to
+po jednym zapytaniu pod obecny adres i pod każdy inny, do którego wysłano teksty; razem
+najwyżej trzy). Nie blokuje to
 odinstalowania — jeśli brama nie potwierdzi, mówi o tym komunikat MyBB o odinstalowaniu, a
 przekazane teksty zostają u recenzentów do końca ich okresu przechowywania. Wtyczka już
 wycofania nie ponowi (chyba że zostawisz tabele i zainstalujesz ją ponownie z tym samym
