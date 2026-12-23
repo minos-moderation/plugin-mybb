@@ -21,7 +21,7 @@ namespace Minos\MyBB;
  *   how many since the last one that passed, when, and what the reason points at — the
  *   secret, the server's clock, or a header that is not the gateway's — so a wrong secret
  *   shows without reading any server log. A verified delivery or a newly saved secret
- *   clears it.
+ *   clears it. Whatever the switch, a deactivation that did not finish ({@see leavingNotices}).
  * - A page under Tools & Maintenance → Logs → "Minos — dziennik": the configuration's
  *   state, the verdicts of the last 7 days ({@see verdictFigures}: the median and the 95th
  *   percentile of the time from the gateway's `202` to the verdict, and how many of each
@@ -207,9 +207,26 @@ final class Admin
     {
         $now = $now ?? time();
         $settings = new Settings($this->platform->settings());
-        $notices = array_merge($settings->enabled() ? $this->moderationNotices($settings, $now) : [],
+        $notices = array_merge(array_map([self::class, 'e'], $this->leavingNotices()),
+            $settings->enabled() ? $this->moderationNotices($settings, $now) : [],
             array_map([self::class, 'e'], $this->reportNotices($settings, $now)));
         return $notices === [] ? null : implode('<br />', $notices);
+    }
+
+    /**
+     * The notice about a deactivation, or an uninstall, that did not finish: its request died
+     * between the first step of {@see Installer::deactivate} and MyBB's own record of it, so MyBB
+     * goes on calling the plugin while its task is off and {@see Installer::LEAVING} holds back
+     * every run. Nothing but a person ends that. Another administrator's page may show it for the
+     * seconds a deactivation takes.
+     *
+     * @return array<int,string> Texts, not escaped.
+     */
+    private function leavingNotices(): array
+    {
+        $since = $this->platform->state(Installer::LEAVING);
+        return $since === null || !$this->platform->isPluginActive() ? []
+            : [$this->platform->lang('minos_notice_leaving', date('Y-m-d H:i', (int)$since))];
     }
 
     /**

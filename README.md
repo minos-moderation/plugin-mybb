@@ -458,6 +458,10 @@ numer postu — nigdy treść błędu.
   nie pochodzi od bramy. Dzięki temu literówkę w sekrecie widać bez zaglądania do logów
   serwera (brama dostaje tylko odpowiedź `401`, bez powodu). Ten komunikat znika po
   pierwszym doręczeniu z poprawnym podpisem albo po zapisaniu nowego sekretu.
+  Także przy wyłączonej wtyczce, gdy jej dezaktywacja albo odinstalowanie zostało przerwane w
+  połowie (np. serwer zakończył stronę po limicie czasu): MyBB uważa ją wtedy za aktywną, ale
+  jej zadanie już nie działa. Dezaktywuj ją jeszcze raz, a jeśli ma działać dalej, potem
+  aktywuj.
 - **Narzędzia i konserwacja → Dzienniki → Minos — dziennik**: stan konfiguracji, adres
   webhooka, posty wymagające uwagi (zatrzymane w kolejce, czekające na werdykt, opublikowane
   bez oceny w trybie fail-open, opublikowane z maską bramy i rozstrzygnięte przez człowieka

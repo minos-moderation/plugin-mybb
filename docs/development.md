@@ -233,6 +233,9 @@ live forum: `k42_modqueue`.
   the withdrawal. A run that MyBB had already started takes the plugin for switched off while
   the entry is there, sends no report, and a decision made meanwhile keeps no text. Only the
   next activation removes the entry, and it sets the mark of F9 again if such a run cleared it.
+  A request that dies in between (PHP's time limit, a restarted server) leaves the entry with a
+  plugin MyBB still lists as active: its hooks go on holding posts and no run does anything.
+  Every ACP page says so and asks for another deactivation (`Admin::leavingNotices`).
   An uninstall always asks when a key is set, also with the consent off and nothing recorded as
   relayed, or without the tables (it creates them): a restored database may have lost the record.
   Deactivation and uninstall withdraw everything in one request of at most 10 s,

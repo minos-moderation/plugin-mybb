@@ -672,6 +672,44 @@ final class WithdrawalTest extends ReportTestCase
         return ['a deactivation' => [false], 'an uninstall that keeps the tables' => [true]];
     }
 
+    /**
+     * The request died while it waited for the gateway: MyBB still lists the plugin as active, and
+     * its task is off for good. Every ACP page says so, also with the plugin switched off, until
+     * a person deactivates it again.
+     *
+     * @dataProvider waysToLeave
+     */
+    public function testADeactivationKilledHalfWayIsToldUntilItIsDoneAgain(bool $uninstall): void
+    {
+        $this->relayedText();
+        $this->forum->set(['minos_enabled' => '0']);
+        self::assertSame('', $this->notice(), 'the guard: nothing else to tell');
+        $during = '';
+        $this->gateway->during = [function () use (&$during): void {
+            $during = $this->notice(); // what the database holds when the request dies here
+        }];
+        if ($uninstall) {
+            $this->uninstall(true);
+            $this->forum->install([], $this->gateway);
+            self::assertSame('', $this->notice(), 'a new install starts clean');
+        } else {
+            minos_deactivate();
+        }
+        self::assertStringContainsString('nie dobiegło końca', $during);
+        self::assertStringContainsString('dezaktywuj wtyczkę jeszcze raz', $during);
+        self::assertStringContainsString(date('Y-m-d'), $during);
+        if ($uninstall) {
+            return;
+        }
+
+        self::assertStringContainsString('nie dobiegło końca', $this->notice(), 'MyBB still lists it as active');
+        $this->forum->cache->update('plugins', ['active' => []]);
+        self::assertSame('', $this->notice(), 'deactivated: MyBB calls none of its hooks');
+        $this->forum->cache->update('plugins', ['active' => ['minos' => 'minos']]);
+        minos_activate();
+        self::assertSame('', $this->notice());
+    }
+
     /** A run that had already found the plugin on may still clear the mark of F9: activation restores it. */
     public function testAnActivationRestoresTheMarkAnOverlappingRunCleared(): void
     {
