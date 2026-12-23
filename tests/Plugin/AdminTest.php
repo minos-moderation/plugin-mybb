@@ -103,7 +103,8 @@ final class AdminTest extends PluginTestCase
     {
         $this->forum->platform()->dropTables();
         minos_hook_admin_load();
-        self::assertSame([], $this->forum->page->extra_messages);
+        self::assertCount(1, $this->forum->page->extra_messages);
+        self::assertStringContainsString('aktywuj ponownie', $this->forum->page->extra_messages[0]['message']);
     }
 
     public function testTheLogsPageIsRegisteredAndListsWhatNeedsALook(): void

@@ -878,17 +878,7 @@ final class WithdrawalTest extends ReportTestCase
     {
         $this->relayedText();
         foreach (['minos_reports', 'minos_withdrawals', 'minos_relayed'] as $table) {
-            // Built again without the column: SQLite drops one only since 3.35.
-            $sql = (string)$this->forum->pdo->query("SELECT sql FROM sqlite_master WHERE name='mybb_" . $table . "'")->fetchColumn();
-            $older = preg_replace('/,\s*gateway [^,)]*/', '', $sql, 1, $dropped);
-            self::assertSame(1, $dropped, 'the guard: ' . $sql);
-            $rows = $this->forum->pdo->query('SELECT * FROM mybb_' . $table)->fetchAll(\PDO::FETCH_ASSOC);
-            $this->forum->pdo->exec('DROP TABLE mybb_' . $table);
-            $this->forum->pdo->exec($older);
-            foreach ($rows as $row) {
-                unset($row['gateway']);
-                $this->forum->db->insert_query($table, $row);
-            }
+            $this->dropColumns($table, ['gateway']);
         }
         $this->consent('0');
         $this->runTask(time());

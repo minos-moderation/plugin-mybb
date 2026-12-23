@@ -128,6 +128,9 @@ final class Receiver
             return 401;
         }
         $this->forgetRejections();
+        if (!$this->platform->reportTablesExist()) {
+            return 503; // no outcome can be stored before an activation: the gateway delivers again
+        }
         $payload = WebhookPayload::parse($body);
         if ($payload === null) {
             return 400;

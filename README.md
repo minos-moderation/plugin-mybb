@@ -84,8 +84,10 @@ Minos.
    z sygnałem „wsparcie” ma własną listę na tej stronie i zgłoszenie w panelu moderatora).
 
 **Aktualizacja do nowej wersji**: dezaktywuj wtyczkę, podmień pliki i aktywuj ją ponownie.
-Aktywacja dodaje tabele i kolumny, których wymaga nowa wersja (dane zostają); bez
-niej nowa wersja nie zapisze postów do tabeli i nie zgłasza błędnych werdyktów. Posty, które czekały na werdykt w czasie
+Aktywacja dodaje tabele i kolumny, których wymaga nowa wersja (dane zostają). Do tego czasu
+nowa wersja tylko zatrzymuje nowe posty w kolejce moderacji: niczego nie wysyła, nie stosuje
+werdyktów (brama dostaje `503` i ponawia je) ani trybu awaryjnego, a komunikat na każdej
+stronie panelu mówi, co zrobić. Posty zatrzymane w tym czasie rozstrzyga człowiek. Posty, które czekały na werdykt w czasie
 dezaktywacji, wtyczka wysyła ponownie przy pierwszym przebiegu zadania. Aktualizacja nigdy
 nie włącza zgody na przekazywanie tekstów postów; jeśli ta zgoda jest włączona, dezaktywacja
 wycofuje teksty przekazane dotąd (niżej, „Zgłaszanie błędnych werdyktów”).

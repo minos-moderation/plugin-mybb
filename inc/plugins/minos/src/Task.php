@@ -80,6 +80,9 @@ final class Task
      */
     public function run(int $now): array
     {
+        if (!$this->platform->reportTablesExist()) {
+            return ['timeouts' => 0, 'resent' => 0]; // the files were replaced without an activation
+        }
         $began = $this->platform->clock();
         $settings = new Settings($this->platform->settings());
         if (!$settings->enabled() || $this->platform->state(Installer::LEAVING) !== null) {

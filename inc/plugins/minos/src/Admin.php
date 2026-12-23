@@ -277,7 +277,7 @@ final class Admin
     private function reportNotices(Settings $settings, int $now): array
     {
         if (!$this->platform->reportTablesExist()) {
-            return [];
+            return [$this->platform->lang('minos_notice_not_activated')];
         }
         $notices = [];
         $current = $settings->keyFingerprint();

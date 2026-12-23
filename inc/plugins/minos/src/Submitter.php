@@ -190,6 +190,9 @@ final class Submitter
         if ($pid <= 0 || (int)($values['visible'] ?? 1) !== 0) {
             return; // not in the queue after all: nothing to decide
         }
+        if (!$this->platform->reportTablesExist()) {
+            return; // the files were replaced without an activation: a moderator decides
+        }
         // The post as stored, as every later rendering reads it (the thread's title, a poll).
         $post = $this->platform->post($pid) ?? [
             'fid' => (int)($data['fid'] ?? 0), 'message' => (string)($data['message'] ?? ''),
@@ -316,6 +319,9 @@ final class Submitter
      */
     private function edited(int $pid, int $now, array $changes = []): void
     {
+        if (!$this->platform->reportTablesExist()) {
+            return; // not before an activation; a verdict for the old text fits no other (A1)
+        }
         $post = $this->platform->post($pid);
         $row = $post !== null ? $this->platform->pending($pid) : null;
         $own = $row !== null ? self::ownSubjectAfter($row, $post, $changes) : null;

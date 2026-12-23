@@ -360,9 +360,10 @@ final class ReportDecisionTest extends ReportTestCase
         $this->saveSettings(['minos_profile' => 'forum_adult'], ['minos_api_key' => 'wgb2b_inny_klucz_000000']);
         self::assertSame([], $this->events());
         self::assertSame(1, (int)$this->forum->post($pid)['visible']);
-        self::assertNull($this->forum->plugin->admin->notice());
+        self::assertStringContainsString('aktywuj ponownie', (string)$this->forum->plugin->admin->notice());
 
         minos_activate();
+        self::assertNull($this->forum->plugin->admin->notice());
         $this->moderate()->unapprove_posts([$pid]);
         $this->moderate()->approve_posts([$pid]);
         self::assertCount(1, $this->reports(), 'the activation created the tables');

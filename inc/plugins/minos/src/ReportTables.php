@@ -29,8 +29,10 @@ namespace Minos\MyBB;
 trait ReportTables
 {
     /**
-     * Whether the tables exist, with their newest column: not after the plugin's files were
-     * replaced without an activation.
+     * Whether the tables exist, with the newest column of the last one: not after the plugin's
+     * files were replaced without an activation, which brings every table up to date
+     * ({@see Platform::createTables}). Until then the plugin only holds new posts, reads and
+     * writes nothing of its own, and the ACP says so.
      */
     public function reportTablesExist(): bool
     {

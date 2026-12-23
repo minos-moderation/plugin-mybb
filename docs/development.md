@@ -199,7 +199,11 @@ live forum: `k42_modqueue`.
 - **The tables.** `minos_reports` (`queued` → `sending` → `sent` | `refused`, 30 days),
   `minos_withdrawals` (`queued` → `done`), `minos_relayed` (that a text left under a key, by the
   key's SHA-256 fingerprint, for a gateway's address, until a withdrawal of everything is
-  confirmed there). Activation creates them; before it, decisions are left alone.
+  confirmed there). Activation creates them. Before it (the files replaced, no activation),
+  `Platform::reportTablesExist` is false and the plugin only holds new posts: no row, nothing
+  sent, a delivery gets `503`, the task does nothing, and every ACP page says to activate
+  (`UpgradeTest`). A new column must come last in the last of `Platform::TABLES`, or the check
+  has to name it too.
 - **Where a withdrawal goes.** Only the gateway a text was sent to can take it back, and only
   under the key it left under, so each row of the three tables names both
   (`ReportSender::place`). The key must not be replaced before the withdrawal (below); the
