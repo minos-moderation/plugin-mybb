@@ -297,8 +297,10 @@ final class ReportSender
             (string)$settings->apiKey(), $all ? ['wszystkie' => true] : ['id' => (string)$row['item_id']]);
         $confirmed = $answer['status'] === 200 && ($answer['data']['wycofano'] ?? null) === true;
         if ($confirmed && $this->platform->textInFlight($this->now() - self::STALE_S)) {
-            // A text on its way may reach the review after this: asked for again once it has.
-            $this->platform->updateWithdrawal($wid, ['retry_at' => $this->now(), 'http_status' => 200, 'error_code' => '']);
+            // A text on its way may reach the review after this: asked for again once it has, by
+            // the run that sent it, whose clock may read an earlier second than this process's.
+            // So due at any moment, not from now: a deactivated plugin has no later run.
+            $this->platform->updateWithdrawal($wid, ['retry_at' => 0, 'http_status' => 200, 'error_code' => '']);
             $this->platform->log('withdraw_retry', 'tekst_w_drodze', 0, $this->now());
             return true;
         }

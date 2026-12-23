@@ -280,7 +280,8 @@ final class WithdrawalTest extends ReportTestCase
             $this->saveSettings([Settings::REPORT_CONSENT => '0']);
             $other['sender']->run($settings, time());
         }];
-        $this->runTask(time());
+        // Later than the form's own clock reads, whatever second it is saved in.
+        $this->runTask(time() + 60);
 
         self::assertSame([], $other['gateway']->requests, 'the other run waits');
         self::assertArrayHasKey('tekst', $this->sentReports()[0], 'the guard: the text had left');
@@ -456,12 +457,13 @@ final class WithdrawalTest extends ReportTestCase
         $this->consent();
         $this->saveSettings([Settings::REPORT_CONSENT => '0']);
         $this->gateway->withdrawals = [RecordingTransport::refused(503, 'wycofanie_niedostepne', 60)];
-        $this->runTask();
-        $this->runTask(TIME_NOW + 30);
+        $now = time(); // the form saved by it, not by `TIME_NOW`, which is the suite's beginning
+        $this->runTask($now);
+        $this->runTask($now + 30);
         self::assertSame([['wszystkie', '']], $this->open(), 'its key is still set: it is sent again');
 
         $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
-        $this->runTask(TIME_NOW + 60);
+        $this->runTask($now + 60);
         self::assertSame([[], ''], [$this->open(), $this->notice()]);
         self::assertSame([['withdraw_retry', 'wycofanie_niedostepne'], ['withdraw_void', '']], $this->events());
         self::assertCount(1, $this->sentWithdrawals(), 'never under another key');
@@ -587,17 +589,23 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame('0', (string)$this->task()['enabled']);
     }
 
-    /** The task is off afterwards: the run that has the text on its way withdraws it itself. */
-    public function testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt(): void
+    /**
+     * The task is off afterwards: the run that has the text on its way withdraws it itself, also
+     * when the deactivation's clock reads a later second than the run's.
+     *
+     * @dataProvider clocks
+     */
+    public function testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt(int $aheadS): void
     {
         $this->relayedText('Wcześniejszy tekst.');
         $this->reported('Tekst w drodze.');
         $other = $this->otherProcess();
         $GLOBALS['message'] = '';
-        $this->gateway->during = [static function () use ($other): void {
-            $other['installer']->deactivate(time());
+        $now = time();
+        $this->gateway->during = [static function () use ($other, $now, $aheadS): void {
+            $other['installer']->deactivate($now + $aheadS);
         }];
-        $this->runTask(time());
+        $this->runTask($now);
 
         self::assertSame([['wszystkie' => true]], array_values($other['gateway']->sentTo(Gateway::WITHDRAWAL_PATH)),
             'what was there before goes at once');
@@ -605,6 +613,12 @@ final class WithdrawalTest extends ReportTestCase
         self::assertArrayHasKey('tekst', $this->sentReports()[1], 'the guard: the text had left');
         self::assertSame([['wszystkie' => true]], $this->sentWithdrawals(), 'and once more after it');
         self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+    }
+
+    /** @return array<string,array{0:int}> */
+    public function clocks(): array
+    {
+        return ['the same second' => [0], 'the next second' => [1], 'another machine\'s clock' => [60]];
     }
 
     /**
