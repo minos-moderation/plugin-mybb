@@ -344,6 +344,11 @@ podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na pop
 komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
 tekstu, kończy się razem z jego zmianą, a po usunięciu klucza — po 30 dniach.
 
+**Adres bramy** można zmienić: wtyczka pamięta, pod który adres wysłała każdy tekst, i tam
+wysyła jego wycofanie, z tym samym kluczem. Gdy tamten adres nie potwierdza wycofania,
+komunikat w panelu podaje go i ostatnią odpowiedź; jeśli już nie działa, o wycofanie trzeba
+poprosić operatora usługi Minos, a klucza nie da się do tego czasu zmienić w panelu.
+
 ## Powiadomienia subskrybentów
 
 MyBB powiadamia subskrybentów wątku (e-mailem albo prywatną wiadomością, według
@@ -572,7 +577,9 @@ w instrukcji instalacji.
 (jeśli zgoda była włączona) i poczekaj, aż przy tym ustawieniu zniknie informacja o czekającym
 wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko, także przy wyłączonej zgodzie (gdy
 ustawiony jest klucz): wysyła jedno zapytanie, zanim
-cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund**. Nie blokuje to
+cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund** (jeśli zmieniano adres bramy —
+po jednym zapytaniu pod każdy adres, do którego wysłano teksty, i pod obecny; razem najwyżej
+trzy). Nie blokuje to
 odinstalowania — jeśli brama nie potwierdzi, mówi o tym komunikat MyBB o odinstalowaniu, a
 przekazane teksty zostają u recenzentów do końca ich okresu przechowywania. Wtyczka już
 wycofania nie ponowi (chyba że zostawisz tabele i zainstalujesz ją ponownie z tym samym
@@ -580,7 +587,7 @@ kluczem): poproś operatora usługi Minos o wycofanie zgłoszeń klucza, zanim k
 unieważniony.
 
 **Dezaktywacja** wyłącza zadanie, więc jeśli zgoda jest włączona albo jakiś tekst przekazano,
-wtyczka wycofuje przy niej wszystko tak samo: jedno zapytanie, najwyżej 10 sekund. Wycofanie,
+wtyczka wycofuje przy niej wszystko tak samo i z tym samym limitem czasu. Wycofanie,
 którego brama nie potwierdzi, zostaje zapisane do ponownej aktywacji, a komunikat MyBB
 o dezaktywacji mówi, co zrobić.
 

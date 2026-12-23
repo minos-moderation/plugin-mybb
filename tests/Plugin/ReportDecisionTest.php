@@ -342,7 +342,7 @@ final class ReportDecisionTest extends ReportTestCase
         $columns = array_keys($this->reports()[0]);
         self::assertSame(['rid', 'pid', 'item_id', 'wersja', 'from_label', 'from_category', 'to_label', 'profile',
             'assessed_text', 'text_sha256', 'status', 'outcome', 'error_code', 'attempts', 'created_at', 'started_at',
-            'retry_at', 'text_out', 'key_fp', 'text_at'], $columns);
+            'retry_at', 'text_out', 'key_fp', 'text_at', 'gateway'], $columns);
         foreach (['Autor Testowy', 'Konto', 'example.com', '203.0.113.77'] as $personal) {
             self::assertStringNotContainsString($personal, $this->stored());
         }

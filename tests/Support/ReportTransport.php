@@ -14,7 +14,7 @@ use Minos\MyBB\Gateway;
  */
 final class ReportTransport
 {
-    /** @var array<int,array{path:string,body:array<string,mixed>,key:string,timeout:int}> */
+    /** @var array<int,array{url:string,path:string,body:array<string,mixed>,key:string,timeout:int}> */
     public $requests = [];
 
     /** @var array<int,array{status:int,body:string}|\Throwable> The next answers to reports, in order. */
@@ -37,7 +37,7 @@ final class ReportTransport
                 $key = substr($header, strlen(Gateway::KEY_HEADER . ': '));
             }
         }
-        $this->requests[] = ['path' => $path, 'body' => $decoded, 'key' => $key, 'timeout' => $timeoutS];
+        $this->requests[] = ['url' => substr($url, 0, -strlen($path)), 'path' => $path, 'body' => $decoded, 'key' => $key, 'timeout' => $timeoutS];
         $during = array_shift($this->during);
         if ($during !== null) {
             $during($decoded);

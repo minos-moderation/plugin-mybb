@@ -24,6 +24,9 @@ abstract class ReportTestCase extends PluginTestCase
 
     protected const VERSION = '3f0c9a41d2b7e8c5';
 
+    /** The address the forum is installed with. */
+    protected const GATEWAY = Settings::DEFAULT_GATEWAY_URL;
+
     /** @var ReportTransport */
     protected $gateway;
 
@@ -187,6 +190,12 @@ abstract class ReportTestCase extends PluginTestCase
                 JSON_UNESCAPED_UNICODE);
         }
         return $all;
+    }
+
+    /** @return array{key_fp:string,gateway:string,at:int} The record of texts under the forum's key and address. */
+    protected static function relayedAt(int $at): array
+    {
+        return ['key_fp' => self::fingerprint(), 'gateway' => self::GATEWAY, 'at' => $at];
     }
 
     protected static function fingerprint(string $key = Forum::KEY): string

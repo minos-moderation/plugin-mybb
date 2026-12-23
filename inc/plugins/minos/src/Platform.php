@@ -108,8 +108,8 @@ final class Platform
         'status' => 'varchar(20)', 'outcome' => 'varchar(20)', 'error_code' => 'varchar(40)',
         'attempts' => 'small', 'created_at' => 'int', 'started_at' => 'int', 'retry_at' => 'int',
         // Whether the request on its way holds the text; the fingerprint of the key a text
-        // last went under, and when (0: none did, or it was withdrawn).
-        'text_out' => 'flag', 'key_fp' => 'varchar(64)', 'text_at' => 'int',
+        // last went under, when (0: none did, or it was withdrawn), and to which address.
+        'text_out' => 'flag', 'key_fp' => 'varchar(64)', 'text_at' => 'int', 'gateway' => 'text',
     ];
 
     /** The withdrawals table's columns. */
@@ -119,10 +119,13 @@ final class Platform
         // When the gateway first said it does not know the key (`401` `brak_klucza`).
         'refused_at' => 'int',
         'attempts' => 'small', 'created_at' => 'int', 'retry_at' => 'int', 'handled_at' => 'int',
+        // The address the texts went to: the withdrawal goes there, whatever is set since.
+        'gateway' => 'text',
     ];
 
-    /** The columns of the table of keys texts left under. */
-    private const RELAYED_COLUMNS = ['kid' => 'serial', 'key_fp' => 'varchar(64)', 'rid' => 'int', 'relayed_at' => 'int'];
+    /** The columns of the table of keys and gateway addresses texts left under and for. */
+    private const RELAYED_COLUMNS = ['kid' => 'serial', 'key_fp' => 'varchar(64)', 'rid' => 'int', 'relayed_at' => 'int',
+        'gateway' => 'text'];
 
     /** Every table of the plugin: its columns and its primary key. */
     private const TABLES = [

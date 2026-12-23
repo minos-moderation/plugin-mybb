@@ -58,7 +58,8 @@ final class Consent
     }
 
     /**
-     * Withdraws one report's text from the review: a person asked.
+     * Withdraws one report's text from the review: a person asked. It goes to every gateway the
+     * text may have gone to ({@see Platform::placesOfText}).
      *
      * @param int $rid The report.
      * @param int $now Unix seconds.
@@ -70,14 +71,18 @@ final class Consent
         if ($report === null || (int)$report['text_at'] === 0) {
             return false;
         }
-        $this->platform->withdraw(ReportSender::ONE, (string)$report['item_id'], (string)$report['key_fp'], $now);
-        $this->platform->forgetRelayedItem((string)$report['item_id'], (string)$report['key_fp']);
+        $item = (string)$report['item_id'];
+        foreach ($this->platform->placesOfText($item) as $place) {
+            $this->platform->withdraw(ReportSender::ONE, $item, $place['key_fp'], $place['gateway'], $now);
+        }
+        $this->platform->forgetRelayedItem($item);
         return true;
     }
 
     /**
      * Before the plugin is deactivated: its task stops with it, so the withdrawal is tried now,
-     * in one request of at most {@see Gateway::TIMEOUT_S} seconds. One the gateway does not
+     * in one request of at most {@see Gateway::TIMEOUT_S} seconds for each address
+     * ({@see ReportSender::LAST_CHANCE}). One the gateway does not
      * confirm stays queued and goes out when the plugin is activated again, or is tried once
      * more when it is uninstalled. A forum that never relayed a text and has the consent off
      * sends nothing. It never stops the deactivation.
@@ -96,7 +101,8 @@ final class Consent
 
     /**
      * Before the plugin's settings and tables go (shared rule R7): everything is withdrawn, in
-     * one request of at most {@see Gateway::TIMEOUT_S} seconds, while the key is still stored.
+     * one request of at most {@see Gateway::TIMEOUT_S} seconds for each address texts went to
+     * and the one set ({@see ReportSender::LAST_CHANCE}), while the key is still stored.
      * It never stops the uninstall.
      *
      * With a key set it always asks, also with the consent off, no text recorded as relayed, or
@@ -141,18 +147,21 @@ final class Consent
     }
 
     /**
-     * Queues the withdrawal of everything under the current key and under every key a text left
-     * under. Every waiting report loses its text.
+     * Queues the withdrawal of everything for every place a text left for, those first, and for
+     * the current key and address. Every waiting report loses its text.
      */
     private function withdrawEverything(int $now): void
     {
-        $keys = array_keys($this->platform->relayed());
-        $keys[] = (new Settings($this->platform->settings()))->keyFingerprint();
-        $keys = array_unique(array_filter(array_map('strval', $keys), 'strlen'));
-        foreach ($keys as $key) {
-            $this->platform->withdraw(ReportSender::ALL, '', $key, $now);
+        $settings = new Settings($this->platform->settings());
+        $places = $this->platform->relayed();
+        if ($settings->keyFingerprint() !== '') {
+            $current = ['key_fp' => $settings->keyFingerprint(), 'gateway' => (string)$settings->gatewayUrl()];
+            $places += [ReportSender::place($current) => $current];
         }
-        if ($keys === []) {
+        foreach ($places as $place) {
+            $this->platform->withdraw(ReportSender::ALL, '', $place['key_fp'], $place['gateway'], $now);
+        }
+        if ($places === []) {
             $this->platform->dropReportTexts(); // no key, so nothing to ask, but no text stays
         }
     }

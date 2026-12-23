@@ -197,8 +197,16 @@ live forum: `k42_modqueue`.
   (`null` is sent, and the profile set now).
 - **The tables.** `minos_reports` (`queued` → `sending` → `sent` | `refused`, 30 days),
   `minos_withdrawals` (`queued` → `done`), `minos_relayed` (that a text left under a key, by the
-  key's SHA-256 fingerprint, until a withdrawal of everything is confirmed). Activation creates
-  them; before it, decisions are left alone.
+  key's SHA-256 fingerprint, for a gateway's address, until a withdrawal of everything is
+  confirmed there). Activation creates them; before it, decisions are left alone.
+- **Where a withdrawal goes.** Only the gateway a text was sent to can take it back, and only
+  under the key it left under, so each row of the three tables names both
+  (`ReportSender::place`). The key must not be replaced before the withdrawal (below); the
+  address may be, because the plugin remembers it: the withdrawal goes to the old one, with the
+  key, and the ACP says when that address does not confirm. One post's withdrawal goes to every
+  address its text may have been sent to (`Platform::placesOfText`: a report without an answer
+  is sent again to the address set by then). An address that never answers again keeps its
+  withdrawal open and the key locked: the shared rules give that no end.
 - **Nothing is written from a copy.** A run may take minutes while an administrator withdraws
   the consent, the plugin is deactivated or another run starts. Each request takes its row
   with one conditional `UPDATE` (`claimReport`, `claimWithdrawal`) and records its answer with
@@ -224,10 +232,10 @@ live forum: `k42_modqueue`.
   stored first, and when it cannot be, the consent is kept on. A consent that went off without
   the form is withdrawn by the next run (`ReportSender::withdrawWithoutConsent`). A new key, or
   clearing it, is refused while `keyIsLocked`; the gateway's own `401 brak_klucza` to the
-  withdrawal releases it. An open withdrawal of a key that another one replaced, with no
+  withdrawal releases it. An open withdrawal of a key, or for an address, that another one replaced, with no
   `minos_relayed` record, covers nothing: the next run, or a deactivation, drops it
-  (`dropVoidWithdrawals`, logged as `withdraw_void`). With no key set it waits 30 days for the
-  same key to come back.
+  (`dropVoidWithdrawals`, logged as `withdraw_void`). With no key or no usable address set it waits 30 days for
+  the same one to come back.
 - **Leaving.** MyBB counts the plugin as active until `minos_deactivate()` returns, so the order
   is: the task off; the datacache entry `minos_leaving` (`Installer::LEAVING`); the mark of F9;
   the withdrawal. A run that MyBB had already started takes the plugin for switched off while
@@ -238,7 +246,8 @@ live forum: `k42_modqueue`.
   Every ACP page says so and asks for another deactivation (`Admin::leavingNotices`).
   An uninstall always asks when a key is set, also with the consent off and nothing recorded as
   relayed, or without the tables (it creates them): a restored database may have lost the record.
-  Deactivation and uninstall withdraw everything in one request of at most 10 s,
+  Deactivation and uninstall withdraw everything in one request of at most 10 s for each
+  address (`ReportSender::LAST_CHANCE`: three at most, those that got a text first, then the one set),
   even while a text is on its way; a confirmation then does not cover that text, so the
   withdrawal stays open. What is left unconfirmed is logged (`withdraw_left`) and said in
   MyBB's own message about the deactivation (the page's global `$message`) or the uninstall
@@ -560,7 +569,7 @@ those of the locked client, `v0.3.0`.
 | `R4` | `200` is final; `wylaczone` is no error; `odrzucone` is told; `502`, `429`, `503` are sent again | `ReportSender::sendReport`, `Admin::reportNotices`, `reportStatus`; `ReportSenderTest::testA200IsFinalAndOnlyARefusedTextIsTold`, `testAnAnswerThatDidNotCountKeepsTheSameReport`, `testThePauseDoublesUpToAnHourAndTheReportIsForgottenAfterThirtyDays`, `testARunStopsAtTheFirstAnswerThatAsksToWait`, `testAnyOtherRefusalIsToldAndNeverResent`, `testSwitchedOffAReportWaitsAndIsForgottenAfterThirtyDays`, `testAReportThatThrowsStopsNoOtherAndIsLoggedByStepOnly`, `EndToEndTest` (as R3) |
 | `R5` | one report per moderator decision; a retry is not a second report | `Platform::claimDecision` (`decided`), `claimReport`; `ReportDecisionTest::testOneReportPerDecisionAndAReversalIsANewOne`, `testADecisionAnotherRequestRecordedMeanwhileIsNotReportedAgain`, `testAReportThatCannotBeStoredIsLoggedByStepAndTheDecisionMayBeReportedLater`, `ReportSenderTest::testOverlappingRunsSendEachReportOnce`, `testOfTwoRunsThatReadTheSameRowOneSendsIt`, `testASlowBeginningDoesNotLetAnotherRunSendTheSameReport`, `testAReportDeletedMeanwhileDoesNotComeBack`, `testAReportLeftOnItsWayIsSentAgain` |
 | `R6` | a withdrawal is kept and sent again until a `200`, also with the plugin off | `Consent` (the setting switched off; the ACP page's button for one post: `id`), `Platform::withdraw`, `ReportSender::sendWithdrawals`, `withdrawWithoutConsent`; `WithdrawalTest` (every test but R3's and R7's), `ReportSenderTest::testATextWithoutAnAnswerCountsAsRelayedAndIsWithdrawn`, `testARefusalAfterATryWithoutAnAnswerForgetsNothing`, `EndToEndTest` (as R3). odstępstwo: a withdrawal refused as an unknown key (`401` `brak_klucza`) is forgotten, with a log entry, 30 days after the first such answer, because no key can send it (`WithdrawalTest::testAWithdrawalOfAnUnknownKeyIsForgottenThirtyDaysAfterTheFirstSuchAnswer`; the phpBB plugin forgets one too). One of a replaced key that relayed no text is dropped: it covers nothing (`testAWithdrawalThatCoversNothingEndsWithItsKey`, `testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey`, `testADeactivationDoesNotWarnAboutAReplacedKeyThatRelayedNothing`, but not `testAWithdrawalThatCoversATextIsNotDroppedWithItsKey`). Every other one stays (`testARefusedWithdrawalIsToldLoggedOnceAndOutlivesTheThirtyDays`); minos-moderation/plugin-mybb#19 |
-| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled; a gateway that keeps refusing does not block the uninstall | `Installer::uninstall` → `Consent::beforeUninstall` (one request, 10 s, before anything goes), `Installer::deactivate` → `beforeDeactivation`, `Admin::onSettingsChange` (`ReportSender::keyIsLocked`); the README names the bound and what is left; `WithdrawalTest::testUninstallWithdrawsEverythingFirstInOneRequest`, `testAnUninstallAlwaysAsksWhateverTheRecordSays`, `testAnUnconfirmedUninstallWaitsForItsKeyAfterANewInstall`, `testAGatewayThatDoesNotConfirmNeverStopsTheUninstallAndIsLoud`, `testAskingAboutTheUninstallChangesNothing`, `testAnArrayInPlaceOfTheUninstallQuestionIsADeactivation`, `testDeactivationWithdrawsWhatWasRelayedInOneRequest`, `testADeactivationTheGatewayDoesNotConfirmIsLoudAndFinishedOnActivation`, `testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt`, `testARunInsideTheDeactivationsRequestSendsNothingAndUndoesNothing`, `ReportSenderTest::testADeactivationStopsARunThoughAnotherClearedTheSwitchedOffMark`, `WithdrawalTest::testTheKeyIsNotReplacedOrClearedUntilItsTextsAreWithdrawn`, `testARevokedKeyMayBeReplaced`, `testAWithdrawalNeverGoesUnderAnotherKey`, `ReportSenderTest::testAKeyOrAnAddressReplacedDuringARunStopsIt`, `EndToEndTest::testUninstallingThePluginEmptiesTheReview` |
+| `R7` | everything is withdrawn before the key is revoked or the plugin uninstalled; a gateway that keeps refusing does not block the uninstall | `Installer::uninstall` → `Consent::beforeUninstall` (one request of 10 s for each address, before anything goes), `Installer::deactivate` → `beforeDeactivation`, `Admin::onSettingsChange` (`ReportSender::keyIsLocked`); the README names the bound and what is left; `WithdrawalTest::testUninstallWithdrawsEverythingFirstInOneRequest`, `testAnUninstallAlwaysAsksWhateverTheRecordSays`, `testAnUnconfirmedUninstallWaitsForItsKeyAfterANewInstall`, `testAGatewayThatDoesNotConfirmNeverStopsTheUninstallAndIsLoud`, `testAskingAboutTheUninstallChangesNothing`, `testAnArrayInPlaceOfTheUninstallQuestionIsADeactivation`, `testDeactivationWithdrawsWhatWasRelayedInOneRequest`, `testADeactivationTheGatewayDoesNotConfirmIsLoudAndFinishedOnActivation`, `testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt`, `testARunInsideTheDeactivationsRequestSendsNothingAndUndoesNothing`, `ReportSenderTest::testADeactivationStopsARunThoughAnotherClearedTheSwitchedOffMark`, `WithdrawalTest::testTheKeyIsNotReplacedOrClearedUntilItsTextsAreWithdrawn`, `testARevokedKeyMayBeReplaced`, `testAWithdrawalNeverGoesUnderAnotherKey`, `testAWithdrawalGoesToTheGatewayTheTextWentTo`, `testAnUninstallAsksEveryGatewayATextWentToOnce`, `ReportSenderTest::testAKeyOrAnAddressReplacedDuringARunStopsIt`, `EndToEndTest::testUninstallingThePluginEmptiesTheReview` |
 | `P1` | the archive carries no lock file, tests or mock, and pins the client | `bin/build-zip.sh` ships `Upload/`, `README.md`, `LICENSE` and the client's `src/` only; `.github/scripts/check-release-archive.sh` refuses `composer.lock`, `tests/` and the mock gateway, on every PR (`tests.yml`, `release-archive`) and before a release (`release.yml`); the client pinned at `^0.3` with the lock at `v0.3.0`; `EndToEndTest` (the staged tree has no mock) |
 | `D1` | this file maps every identifier | `CLAUDE.md` (one line), this table, every identifier of client-php's `docs/plugin-behaviour.md` (the version the pin carries); `tests/Repo/ClaudeRulesTest.php` |
 | `D2` | shared compliance scenarios in `scenarios/` | nothing to run yet: client-php ships no scenarios at the pinned version (the rule is adopted, the first scenarios come in changes of their own); the harness gets them with the tag that brings them |

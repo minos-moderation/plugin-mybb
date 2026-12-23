@@ -22,7 +22,8 @@ namespace Minos\MyBB;
  *
  * A withdrawal is kept until the gateway confirms it (`"wycofano": true` in a `200`: a page some
  * proxy serves in its place confirms nothing): the same retries, and an hourly one after a
- * refusal, which the administrator is told about. It goes only under the key it is for. Two
+ * refusal, which the administrator is told about. It goes only under the key it is for, and to
+ * the address its texts went to, whatever address is set since ({@see place}). Two
  * narrow ends without a confirmation: a withdrawal the gateway refused because it does not know
  * the key (`401` `brak_klucza`) is forgotten 30 days after that first refusal, because no key
  * can ever send it; and one that covers no text ends with its key ({@see dropVoidWithdrawals}).
@@ -52,6 +53,9 @@ final class ReportSender
      * {@see Gateway::TIMEOUT_S}, the longest one lives.
      */
     public const STALE_S = 120;
+
+    /** The most requests of a last chance, one for each address ({@see sendWithdrawals}). */
+    public const LAST_CHANCE = 3;
 
     /** The longest wait kept from a `ponow_za_s`, in seconds. */
     public const MAX_WAIT_S = 86400;
@@ -137,17 +141,17 @@ final class ReportSender
      *
      * @param Settings $settings   The settings.
      * @param int      $now        Unix seconds.
-     * @param bool     $lastChance One request now, due or not, and even while a report with a
-     *     text is on its way: the plugin is being deactivated or uninstalled, and no later run
-     *     may come. A confirmation does not cover that text, so the withdrawal then stays open
+     * @param bool     $lastChance One request now for each address texts went to and the one set
+     *     (at most {@see LAST_CHANCE}), due or not, and even while a report with a text is on its
+     *     way: the plugin is being deactivated or uninstalled, and no later run may come. A
+     *     confirmation does not cover that text, so the withdrawal then stays open
      *     ({@see sendWithdrawal}).
      */
     public function sendWithdrawals(Settings $settings, int $now, bool $lastChance = false): void
     {
         $this->startClock($now);
-        $url = $settings->gatewayUrl();
         $key = $settings->keyFingerprint();
-        if ($url === null || $key === '') {
+        if ($key === '') {
             return;
         }
         $this->guarded('withdraw', 0, function () use ($settings, $key, $lastChance): void {
@@ -155,15 +159,20 @@ final class ReportSender
             // waiting. Another key would withdraw nothing, so its rows are left for it.
             $open = [self::ALL => [], self::ONE => []];
             foreach ($this->platform->openWithdrawals() as $row) {
-                if ($row['key_fp'] === $key) {
-                    $open[$row['scope'] === self::ALL ? self::ALL : self::ONE][] = $row;
+                $url = (string)$row['gateway'] !== '' ? (string)$row['gateway'] : $settings->gatewayUrl();
+                if ($row['key_fp'] === $key && $url !== null) {
+                    $open[$row['scope'] === self::ALL ? self::ALL : self::ONE][] = ['url' => $url] + $row;
                 }
             }
             $open = array_merge($open[self::ALL], $open[self::ONE]);
-            $open = $lastChance ? array_slice($open, 0, 1) : $open;
             $sent = 0;
+            $done = []; // the addresses that asked to wait, or had their last chance
             foreach ($open as $row) {
-                if ($sent >= self::BATCH || (!$lastChance && $this->platform->textInFlight($this->now() - self::STALE_S))) {
+                if (isset($done[$row['url']])) {
+                    continue;
+                }
+                if ($sent >= ($lastChance ? self::LAST_CHANCE : self::BATCH)
+                    || (!$lastChance && $this->platform->textInFlight($this->now() - self::STALE_S))) {
                     return;
                 }
                 if (!$this->platform->claimWithdrawal((int)$row['wid'], $this->now(), $this->now() + self::STALE_S, $lastChance)) {
@@ -175,11 +184,22 @@ final class ReportSender
                 $this->guarded('withdraw', 0, function () use ($row, $settings, &$wait): void {
                     $wait = $this->sendWithdrawal($row, $settings);
                 });
-                if ($wait) {
-                    return;
+                if ($wait || $lastChance) {
+                    $done[$row['url']] = true;
                 }
             }
         });
+    }
+
+    /**
+     * Where a text went, as one value: the key it left under and the address it left for. Only
+     * that key at that address can withdraw it.
+     *
+     * @param array<string,mixed> $row A row with `key_fp` and `gateway`.
+     */
+    public static function place(array $row): string
+    {
+        return $row['key_fp'] . ' ' . $row['gateway'];
     }
 
     /**
@@ -193,17 +213,21 @@ final class ReportSender
      */
     public static function keyIsLocked(Platform $platform, string $key): bool
     {
-        $at = $key === '' || !$platform->reportTablesExist() ? null : ($platform->relayed()[$key] ?? null);
-        if ($at === null) {
+        if ($key === '' || !$platform->reportTablesExist()) {
             return false;
         }
+        $hopeless = [];
         foreach ($platform->openWithdrawals() as $row) {
-            if ($row['key_fp'] === $key && $row['scope'] === self::ALL && self::isHopeless($row)
-                && $at <= (int)$row['refused_at']) {
-                return false;
+            if ($row['scope'] === self::ALL && self::isHopeless($row)) {
+                $hopeless[self::place($row)] = (int)$row['refused_at'];
             }
         }
-        return true;
+        foreach ($platform->relayed() as $place => $text) {
+            if ($text['key_fp'] === $key && $text['at'] > ($hopeless[$place] ?? 0)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -218,22 +242,25 @@ final class ReportSender
     }
 
     /**
-     * Drops the open withdrawals of a key that another one has replaced and under which no text
-     * left the forum, or none since a confirmed withdrawal: there is nothing to take back, and no
-     * key left to ask with. One of a key with a text keeps waiting for that key. With no key set,
-     * the same key may come back (a plugin installed again on the tables it kept), so the
-     * withdrawal waits for it for 30 days.
+     * Drops the open withdrawals of a key, or for an address, that another one has replaced and
+     * for which no text left the forum, or none since a confirmed withdrawal: there is nothing to
+     * take back. One of a place with a text is kept. With no key or no address set, the same one
+     * may come back (a plugin installed again on the tables it kept), so the withdrawal waits for
+     * it for 30 days.
      *
      * @param int $now Unix seconds.
      */
     public function dropVoidWithdrawals(int $now): void
     {
-        $current = (new Settings([Settings::API_KEY => $this->platform->storedSetting(Settings::API_KEY)]))->keyFingerprint();
+        $stored = $this->storedGateway();
+        $url = $stored->gatewayUrl();
+        $set = $stored->keyFingerprint() !== '' && $url !== null;
         $open = $this->platform->openWithdrawals();
         $relayed = $open === [] ? [] : $this->platform->relayed();
         foreach ($open as $row) {
-            if ($row['key_fp'] !== $current && !isset($relayed[$row['key_fp']])
-                && ($current !== '' || (int)$row['created_at'] < $now - Task::DECIDED_RETENTION_S)) {
+            $current = $row['key_fp'] === $stored->keyFingerprint() && in_array($row['gateway'], ['', (string)$url], true);
+            if (!$current && !isset($relayed[self::place($row)])
+                && ($set || (int)$row['created_at'] < $now - Task::DECIDED_RETENTION_S)) {
                 $this->platform->dropWithdrawal((int)$row['wid']);
                 $this->platform->log('withdraw_void', '', 0, $now);
             }
@@ -253,14 +280,14 @@ final class ReportSender
                 $this->platform->dropWithdrawal((int)$row['wid']);
                 $this->platform->log('withdraw_dropped', self::UNKNOWN_KEY, 0, $this->now());
                 if ($row['scope'] === self::ALL) {
-                    $this->platform->forgetRelayed((string)$row['key_fp'], (int)$row['refused_at']);
+                    $this->platform->forgetRelayed((string)$row['key_fp'], [(string)$row['gateway']], (int)$row['refused_at']);
                 }
             }
         }
     }
 
     /**
-     * While the consent is off, no report holds a text, and every key a text left under has a
+     * While the consent is off, no report holds a text, and every place a text left for has a
      * withdrawal on its way — also when the consent went off without the settings page: a
      * restored database, a change made while the plugin was deactivated, a report that read the
      * consent just before it was switched off (shared rule R6).
@@ -274,18 +301,18 @@ final class ReportSender
         $asked = [];
         foreach ($this->platform->openWithdrawals() as $row) {
             if ($row['scope'] === self::ALL) {
-                $asked[(string)$row['key_fp']] = true;
+                $asked[self::place($row)] = true;
             }
         }
-        foreach (array_keys(array_diff_key($this->platform->relayed(), $asked)) as $key) {
-            $this->platform->withdraw(self::ALL, '', (string)$key, $this->now());
+        foreach (array_diff_key($this->platform->relayed(), $asked) as $text) {
+            $this->platform->withdraw(self::ALL, '', $text['key_fp'], $text['gateway'], $this->now());
         }
     }
 
     /**
      * Sends one withdrawal and records the answer.
      *
-     * @param array<string,mixed> $row The withdrawal, taken by this run.
+     * @param array<string,mixed> $row The withdrawal, taken by this run, with the `url` it goes to.
      * @return bool Whether the gateway asks to wait.
      */
     private function sendWithdrawal(array $row, Settings $settings): bool
@@ -293,7 +320,7 @@ final class ReportSender
         $wid = (int)$row['wid'];
         $started = $this->now();
         $all = $row['scope'] === self::ALL;
-        $answer = $this->gateway->tell((string)$settings->gatewayUrl(), Gateway::WITHDRAWAL_PATH,
+        $answer = $this->gateway->tell((string)$row['url'], Gateway::WITHDRAWAL_PATH,
             (string)$settings->apiKey(), $all ? ['wszystkie' => true] : ['id' => (string)$row['item_id']]);
         $confirmed = $answer['status'] === 200 && ($answer['data']['wycofano'] ?? null) === true;
         if ($confirmed && $this->platform->textInFlight($this->now() - self::STALE_S)) {
@@ -307,7 +334,7 @@ final class ReportSender
         if ($confirmed) {
             $this->platform->updateWithdrawal($wid, ['status' => self::DONE, 'handled_at' => $this->now(), 'error_code' => '']);
             if ($all) {
-                $this->platform->forgetRelayed((string)$row['key_fp'], $started);
+                $this->platform->forgetRelayed((string)$row['key_fp'], [(string)$row['gateway'], (string)$row['url']], $started);
             }
             $this->platform->log('withdrawn', '', 0, $this->now());
             return false;
@@ -378,6 +405,7 @@ final class ReportSender
             return true;
         }
         $key = $settings->keyFingerprint();
+        $url = (string)$settings->gatewayUrl();
         $text = (string)$report['assessed_text'];
         if ($text !== '' && ($this->platform->storedSetting(Settings::REPORT_CONSENT) !== '1'
             || !hash_equals((string)$report['text_sha256'], hash('sha256', $text)))) {
@@ -388,12 +416,12 @@ final class ReportSender
         if ($text !== '') {
             // Before the request: with no answer, or a process that dies, the text counts as
             // relayed, and has to be withdrawn.
-            $this->platform->markRelayed($key, $rid, $started);
-            $this->platform->updateReport($rid, $started, ['key_fp' => $key, 'text_at' => $started]);
+            $this->platform->markRelayed($key, $url, $rid, $started);
+            $this->platform->updateReport($rid, $started, ['key_fp' => $key, 'gateway' => $url, 'text_at' => $started]);
             $this->textSent = true;
         }
 
-        $answer = $this->gateway->tell((string)$settings->gatewayUrl(), Gateway::REPORT_PATH,
+        $answer = $this->gateway->tell($url, Gateway::REPORT_PATH,
             (string)$settings->apiKey(), self::body($report, $text));
 
         $final = $answer['status'] === 200;
@@ -406,10 +434,10 @@ final class ReportSender
             if ($refused || in_array($outcome, self::NOT_RELAYED, true)) {
                 $this->platform->unmarkRelayed($rid, $started);
                 $this->platform->updateReport($rid, $started, ['key_fp' => (string)$report['key_fp'],
-                    'text_at' => (int)$report['text_at']]);
+                    'gateway' => (string)$report['gateway'], 'text_at' => (int)$report['text_at']]);
             } else {
-                $this->platform->mergeRelayed($key, $rid, $started);
-                $this->platform->reopenWithdrawnSince((string)$report['item_id'], $key, $started, $this->now());
+                $this->platform->mergeRelayed($key, $url, $rid, $started);
+                $this->platform->reopenWithdrawnSince((string)$report['item_id'], $key, $url, $started, $this->now());
             }
         }
 
@@ -446,11 +474,17 @@ final class ReportSender
      */
     private function gatewayReplaced(Settings $settings): bool
     {
-        $stored = new Settings([
+        $stored = $this->storedGateway();
+        return $stored->keyFingerprint() !== $settings->keyFingerprint() || $stored->gatewayUrl() !== $settings->gatewayUrl();
+    }
+
+    /** The key and the gateway's address as the database holds them now. */
+    private function storedGateway(): Settings
+    {
+        return new Settings([
             Settings::API_KEY     => $this->platform->storedSetting(Settings::API_KEY),
             Settings::GATEWAY_URL => $this->platform->storedSetting(Settings::GATEWAY_URL),
         ]);
-        return $stored->keyFingerprint() !== $settings->keyFingerprint() || $stored->gatewayUrl() !== $settings->gatewayUrl();
     }
 
     /**

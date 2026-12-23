@@ -298,6 +298,9 @@ final class Admin
                 $notices['hopeless'] = $this->platform->lang('minos_notice_withdraw_unknown_key');
             } elseif ($row['key_fp'] !== $current) {
                 $notices['key'] = $this->platform->lang('minos_notice_withdraw_other_key');
+            } elseif ((string)$row['error_code'] !== '' && !in_array($row['gateway'], ['', (string)$settings->gatewayUrl()], true)) {
+                $notices['gateway ' . $row['gateway']] = $this->platform->lang('minos_notice_withdraw_other_gateway',
+                    (string)$row['gateway'], (string)$row['error_code']);
             } elseif ($status >= 300 && $status < 500 && $status !== 408 && $status !== 429) {
                 $notices['refused'] = $this->platform->lang('minos_notice_withdraw_refused', (string)$row['error_code']);
             }
