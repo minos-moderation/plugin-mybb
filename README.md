@@ -216,23 +216,18 @@ Jeśli moderator zdąży zatwierdzić albo usunąć post, zanim nadejdzie werdyk
 rusza — decyzja człowieka wygrywa.
 
 **Poprawka postu czekającego na werdykt.** Werdykt o poprzednim tekście nie ma już
-zastosowania, więc:
-- gdy post poprawia jego autor (ktoś, kto nie jest moderatorem tego forum), wtyczka wysyła
-  poprawiony tekst do oceny jeszcze raz, jako kolejną wersję (`mybb:<numer postu>.1`,
-  `.2`…), z nowym czasem oczekiwania. Wysyła ją zadanie przy najbliższym przebiegu, nie
-  żądanie autora. Werdykt o wcześniejszej wersji, jeśli jeszcze nadejdzie, jest pomijany.
-  Tak samo po poprawce postu, który tryb awaryjny zostawił w kolejce, bo werdykt nie
-  nadszedł w czasie, brama odrzuciła wysyłkę z powodu błędu konfiguracji, nie udało się
-  odczytać tekstu albo post nie miał tekstu do oceny;
-- gdy post poprawia moderator, decyduje człowiek: wtyczka niczego nie wysyła, a post
-  zostaje w kolejce moderacji i na liście „Posty, które wymagają uwagi” (stan
-  „Rozstrzygnięty przez człowieka”, powód „edytowany przez moderatora przed werdyktem”).
-  Tak samo, gdy moderator poprawi post, który tryb awaryjny zostawił w kolejce, bo werdykt
-  nie nadszedł w czasie: spóźniony werdykt nie jest już stosowany. To odstępstwo od
-  wspólnej reguły wtyczek Minos (S3), według której poprawiony post czekający na werdykt
-  jest oceniany ponownie bez względu na to, kto go poprawił (tak robią wtyczki dla
-  WordPressa i phpBB); w tej wersji zostaje, bo moderator ma post przed sobą i sam decyduje,
-  czy go zatwierdzić.
+zastosowania, więc bez względu na to, kto poprawił post — autor czy moderator — wtyczka
+wysyła poprawiony tekst do oceny jeszcze raz, jako kolejną wersję (`mybb:<numer postu>.1`,
+`.2`…), z nowym czasem oczekiwania. Wysyła ją zadanie przy najbliższym przebiegu, nie żądanie
+osoby, która go poprawiła. Werdykt o wcześniejszej wersji, jeśli jeszcze nadejdzie, jest
+pomijany. Tak samo po poprawce postu, który tryb awaryjny zostawił w kolejce, bo werdykt nie
+nadszedł w czasie, brama odrzuciła wysyłkę z powodu błędu konfiguracji, nie udało się odczytać
+tekstu albo post nie miał tekstu do oceny. Zapisanie postu bez zmiany treści niczego nie
+wysyła: werdykt, który jest w drodze, nadal dotyczy tego tekstu.
+
+Moderator, który poprawił post i chce sam o nim zdecydować, zatwierdza go albo usuwa: wtyczka
+już go wtedy nie wysyła, a werdyktu nie stosuje. Post, który tylko poprawił, dostanie werdykt
+o nowym tekście (np. `bezpieczne` go opublikuje).
 
 Własny post w kolejce moderacji autor może poprawić tylko wtedy, gdy forum na to pozwala
 (ustawienie MyBB `showownunapproved`, domyślnie wyłączone); poza tym poprawiają go
@@ -267,14 +262,14 @@ który przyjdzie po publikacji bez oceny (fail-open), nie cofa go do kolejki. Wt
 nie pisze do autora postu. Posty z sygnałem są też na osobnej liście w dzienniku wtyczki.
 
 Zgłoszenie przychodzi także wtedy, gdy człowiek zdecydował pierwszy: moderator zatwierdził,
-usunął albo poprawił post, zanim przyszedł werdykt (również po czasie oczekiwania albo po
-publikacji bez oceny), albo autor poprawił post i werdykt dotyczy jego poprzedniej wersji.
+albo usunął post, zanim przyszedł werdykt (również po czasie oczekiwania albo po publikacji
+bez oceny), albo ktoś poprawił post i werdykt dotyczy jego poprzedniej wersji.
 Komentarz zgłoszenia mówi wtedy, że werdykt przyszedł po decyzji moderatora lub edycji
 postu. Reszty takiego werdyktu wtyczka nie stosuje: post zostaje widoczny, usunięty albo
 w kolejce — tak, jak zostawił go człowiek. Powtórzona dostawa tego samego werdyktu nie
 dodaje drugiego zgłoszenia, także gdy moderator zamknął już pierwsze. Gdy werdykt
 przychodzi akurat wtedy, gdy wtyczka zajmuje się tym postem w inny sposób (zadanie kończy
-jego czas oczekiwania, moderator go właśnie poprawia), webhook odpowiada `503`, a brama
+jego czas oczekiwania), webhook odpowiada `503`, a brama
 doręcza werdykt ponownie, gdy ten krok jest już zakończony — werdykt ani zgłoszenie nie
 przepadają. Tak samo, gdy zgłoszenia nie udało się zapisać — po decyzji człowieka albo
 przy werdykcie, który wtyczka właśnie zastosowała (werdykt zostaje zastosowany): webhook
@@ -402,8 +397,8 @@ werdyktu nie ma:
 wtyczka wstrzymała go dlatego, że werdykt nie nadszedł w czasie oczekiwania, a werdykt
 przyjdzie później, wtyczka stosuje go tak, jakby przyszedł na czas (np. `bezpieczne`
 publikuje post) — o ile post wciąż czeka w kolejce: jeśli moderator w tym czasie go
-zatwierdził, usunął albo poprawił, decyzja człowieka jest ostateczna, a poprawka autora
-wysyła post do oceny jeszcze raz (werdykt o wcześniejszej wersji jest pomijany).
+zatwierdził albo usunął, decyzja człowieka jest ostateczna, a poprawka (autora albo
+moderatora) wysyła post do oceny jeszcze raz (werdykt o wcześniejszej wersji jest pomijany).
 **fail-open** publikuje go bez oceny — a jeśli werdykt przyjdzie później, wtyczka nadal go
 zastosuje, dopóki nikt nie ruszył postu: `zablokowane` odsyła post z powrotem do kolejki
 moderacji, `ocenzurowane` postępuje według ustawienia „Post ocenzurowany”. Jeśli w tym czasie
@@ -512,13 +507,13 @@ numer postu — nigdy treść błędu.
   wątku>” (a w odpowiedzi na konkretny post: „RE: <temat tego postu>”) nie mówi nic nowego;
   tytuł nowego wątku — zawsze. Czy temat odpowiedzi idzie do oceny, wtyczka ustala przy
   pierwszej wysyłce; późniejsza zmiana tytułu wątku tego nie zmienia, a poprawka tematu
-  przez autora wysyła odpowiedź jeszcze raz.
+  wysyła odpowiedź jeszcze raz.
 - Ankieta jest oceniana razem z pierwszym postem wątku tylko wtedy, gdy powstała, kiedy wątek
   czekał na werdykt albo stał w kolejce bez oceny (np. z pustą treścią). MyBB pozwala dodać ankietę do wątku z kolejki moderacji tylko
   moderatorom (formularz ankiety odmawia autorowi), więc autor dodaje ją zwykle po publikacji
   wątku — takiej ankiety wtyczka nie ocenia, tak jak poprawek opublikowanych postów. Ankietę
-  zmieniają w MyBB tylko moderatorzy: zmiana ankiety wątku czekającego na werdykt, jak
-  poprawka moderatora, zostawia wątek ludziom.
+  zmieniają w MyBB tylko moderatorzy: wątek czekający na werdykt jest po takiej zmianie
+  oceniany jeszcze raz, jak po każdej poprawce.
 - Edycje opublikowanych postów nie są ponownie oceniane (poza zakresem tej wersji).
 - Powiadomienia subskrybentów o poście zatwierdzonym przez moderatora z kolejki MyBB
   wysyła MyBB — czyli żadne (tak działa MyBB przy każdej ręcznej moderacji); wtyczka wysyła

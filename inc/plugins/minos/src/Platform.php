@@ -72,7 +72,7 @@ final class Platform
         // `author_first_post` as first sent, for a resubmission: '1', '0', or '' (a guest).
         'first_post' => 'varchar(1)',
         // The revision being assessed: 0 is sent as `mybb:<pid>`, n as `mybb:<pid>.<n>`
-        // ({@see Submitter::itemId}); an author's edit of a waiting post adds one.
+        // ({@see Submitter::itemId}); an edit of a waiting post adds one.
         'rev' => 'small',
         // The gateway's answer as delivered (a wire value: `bezpieczne`, `ocenzurowane`,
         // `zablokowane` or `nieocenione`, whatever the plugin then did) and when it came:
@@ -862,7 +862,7 @@ final class Platform
     }
 
     /**
-     * Starts a new revision of a post an author edited while the plugin was waiting for its
+     * Starts a new revision of a post somebody edited while the plugin was waiting for its
      * verdict (`pending`, `retry`) or after the failure mode held it because no verdict came
      * ({@see Status::REVISED_REASONS}): one conditional `UPDATE`, so a verdict being applied
      * at the same moment and the edit never both win. The row waits again as `retry`, due
@@ -938,7 +938,7 @@ final class Platform
     /**
      * The newest rows a moderator should look at: held, waiting, published unassessed by the
      * failure mode, published with the gateway's mask (`censored`), decided by a human before
-     * the verdict came (a moderator's edit, say), or left to a human after a step kept
+     * the verdict came (a moderator's approval, say), or left to a human after a step kept
      * failing. Rows flagged with `wsparcie` have their own
      * list ({@see supportRows}).
      *

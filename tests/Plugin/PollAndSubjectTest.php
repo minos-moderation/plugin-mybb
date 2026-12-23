@@ -52,10 +52,10 @@ final class PollAndSubjectTest extends PluginTestCase
     }
 
     /**
-     * Only moderators change a poll in MyBB 1.8.41, and a moderator's change of a waiting
-     * thread is a human decision, as a moderator's edit is.
+     * Only moderators change a poll in MyBB 1.8.41: their change of a waiting thread is an edit
+     * of its text like any other (S3).
      */
-    public function testAModeratorsPollOnAWaitingThreadLeavesItToThem(): void
+    public function testAModeratorsPollOnAWaitingThreadIsAssessedWithIt(): void
     {
         $handler = $this->forum->write(true, 'Treść.', ['subject' => 'Tytuł']);
         $pid = (int)$handler->return_values['pid'];
@@ -66,15 +66,17 @@ final class PollAndSubjectTest extends PluginTestCase
         $this->forum->editPoll($poll, 'Pytanie zmienione', ['A', 'B', 'C']);
         task_minos(['tid' => 1]);
 
-        self::assertCount($sent, $this->forum->transport->requests);
-        self::assertSame([Status::SUPERSEDED, Status::REASON_EDITED], [$this->forum->row($pid)['status'], $this->forum->row($pid)['verdict']]);
+        self::assertCount($sent + 1, $this->forum->transport->requests, 'one request for both changes');
+        $item = $this->forum->transport->lastBody()['elementy'][0];
+        self::assertSame(['mybb:' . $pid . '.2', "Tytuł\n\nPytanie zmienione\nA\nB\nC\n\nTreść."], [$item['id'], $item['tekst']]);
+        self::assertSame(Status::PENDING, $this->forum->row($pid)['status']);
     }
 
     /**
      * A moderator changes the poll of a thread waiting for the verdict on its revision with
-     * the poll: a human decision, nothing sent, the verdict on its way not applied.
+     * the poll: the next revision, and the verdict on its way is not applied.
      */
-    public function testAModeratorsPollEditOfAWaitingThreadLeavesItToThem(): void
+    public function testAModeratorsPollEditOfAWaitingThreadIsTheNextRevision(): void
     {
         $handler = $this->forum->write(true, 'Treść.', ['subject' => 'Tytuł']);
         $pid = (int)$handler->return_values['pid'];
@@ -87,8 +89,8 @@ final class PollAndSubjectTest extends PluginTestCase
         $this->forum->editPoll($poll, 'Pytanie moderatora', ['A', 'B', 'C']);
         task_minos(['tid' => 1]);
 
-        self::assertCount($sent, $this->forum->transport->requests);
-        self::assertSame([Status::SUPERSEDED, Status::REASON_EDITED], [$this->forum->row($pid)['status'], $this->forum->row($pid)['verdict']]);
+        self::assertCount($sent + 1, $this->forum->transport->requests);
+        self::assertSame('mybb:' . $pid . '.2', $this->forum->transport->lastBody()['elementy'][0]['id']);
         self::assertSame(200, $this->forum->deliver(self::payload($pid, ['id' => 'mybb:' . $pid . '.1'])));
         self::assertSame(0, (int)$this->forum->post($pid)['visible']);
     }

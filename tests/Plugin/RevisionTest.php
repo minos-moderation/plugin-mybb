@@ -10,8 +10,7 @@ use Minos\MyBB\Tests\Support\RecordingTransport;
 
 /**
  * An edit of a post still waiting for its verdict, through MyBB's update hook
- * (`Support\Forum::edit`): by its author, a new revision `mybb:<pid>.<n>` sent by the task;
- * by a moderator, a human's decision, nothing sent.
+ * (`Support\Forum::edit`): whoever edits, a new revision `mybb:<pid>.<n>` sent by the task.
  */
 final class RevisionTest extends PluginTestCase
 {
@@ -198,23 +197,80 @@ final class RevisionTest extends PluginTestCase
         }
     }
 
-    public function testAModeratorsEditOfAWaitingPostIsLeftToThemAndListed(): void
+    /**
+     * Shared rule S3 names no exception: a moderator who edits a waiting post, or one a time-out
+     * left unassessed, has not approved it, so the new text is assessed too.
+     *
+     * @dataProvider unassessed
+     */
+    public function testAModeratorsEditIsSentAgainAsTheNextRevision(bool $timedOut): void
+    {
+        $pid = $this->heldReply('Pierwsza wersja.');
+        if ($timedOut) {
+            $this->forum->platform()->updatePending($pid, ['accepted_at' => TIME_NOW - 21 * 60]);
+            task_minos(['tid' => 1]);
+        }
+        self::assertSame($timedOut ? Status::HELD : Status::PENDING, $this->forum->row($pid)['status'], 'the guard');
+        $sent = count($this->forum->transport->requests);
+        $GLOBALS['minos_test']['moderators'] = [self::UID];
+
+        $this->forum->edit($pid, 'Wersja moderatora.');
+        self::assertCount($sent, $this->forum->transport->requests, 'nothing is sent in the editor\'s request');
+        self::assertSame(200, $this->forum->deliver(self::payload($pid)));
+        self::assertSame(0, (int)$this->forum->post($pid)['visible'], 'the verdict on the text before the edit is not applied');
+        task_minos(['tid' => 1]);
+
+        self::assertCount($sent + 1, $this->forum->transport->requests);
+        $item = $this->forum->transport->lastBody()['elementy'][0];
+        self::assertSame(['mybb:' . $pid . '.1', 'Wersja moderatora.'], [$item['id'], $item['tekst']]);
+        self::assertSame(200, $this->forum->deliver(self::payload($pid, ['id' => 'mybb:' . $pid . '.1'])));
+        self::assertSame([1, Status::PUBLISHED], [(int)$this->forum->post($pid)['visible'], $this->forum->row($pid)['status']]);
+    }
+
+    /** @return array<string,array{0:bool}> */
+    public function unassessed(): array
+    {
+        return ['waiting' => [false], 'held for its time-out' => [true]];
+    }
+
+    /** The moderator's decision is the approval: nothing is sent for a post they let through. */
+    public function testAPostAModeratorEditsAndApprovesIsNotSent(): void
     {
         $pid = $this->heldReply('Pierwsza wersja.');
         $sent = count($this->forum->transport->requests);
         $GLOBALS['minos_test']['moderators'] = [self::UID];
 
         $this->forum->edit($pid, 'Wersja moderatora.');
+        (new \Moderation())->approve_posts([$pid]);
         task_minos(['tid' => 1]);
 
-        self::assertCount($sent, $this->forum->transport->requests, 'nothing is sent');
-        self::assertSame([Status::SUPERSEDED, Status::REASON_EDITED, '0'],
-            [$this->forum->row($pid)['status'], $this->forum->row($pid)['verdict'], (string)$this->forum->row($pid)['rev']]);
-        self::assertContains($pid, array_map('intval', array_column($this->forum->platform()->attentionRows(50), 'pid')),
-            'the ACP page lists it');
+        self::assertCount($sent, $this->forum->transport->requests);
+        self::assertSame([1, Status::SUPERSEDED], [(int)$this->forum->post($pid)['visible'], $this->forum->row($pid)['status']]);
+    }
+
+    /** Saved with no change, the text is the one the verdict is about: nothing to assess again. */
+    public function testAModeratorsSaveThatChangesNothingKeepsTheVerdictOnItsWay(): void
+    {
+        $pid = $this->heldReply('Ta sama treść.');
+        $GLOBALS['minos_test']['moderators'] = [self::UID];
+        $this->forum->edit($pid, 'Ta sama treść.');
+        self::assertSame([Status::PENDING, '0'], [$this->forum->row($pid)['status'], (string)$this->forum->row($pid)['rev']]);
         self::assertSame(200, $this->forum->deliver(self::payload($pid)));
-        self::assertSame([0, Status::SUPERSEDED], [(int)$this->forum->post($pid)['visible'], $this->forum->row($pid)['status']]);
-        self::assertSame([], self::moderation());
+        self::assertSame(1, (int)$this->forum->post($pid)['visible']);
+    }
+
+    /** But one the failure mode published, a moderator saw there and left: it stays (A3). */
+    public function testAModeratorsSaveOfAPostPublishedUnassessedIsFinal(): void
+    {
+        $this->forum->set(['minos_failure_mode' => 'fail-open']);
+        $pid = $this->heldReply('Ta sama treść.');
+        $this->forum->platform()->updatePending($pid, ['accepted_at' => TIME_NOW - 21 * 60]);
+        task_minos(['tid' => 1]);
+        self::assertSame('1', (string)$this->forum->row($pid)['auto_published'], 'the guard');
+        $GLOBALS['minos_test']['moderators'] = [self::UID];
+        $this->forum->edit($pid, 'Ta sama treść.');
+        self::assertSame(200, $this->forum->deliver(self::payload($pid, ['kwalifikacja' => 'zablokowane'])));
+        self::assertSame(1, (int)$this->forum->post($pid)['visible']);
     }
 
     /**

@@ -27,7 +27,7 @@ use Minos\Client\WebhookPayload;
  *    can be verified: `401` too, and nothing counted (the ACP lists the missing secret).
  * 4. `WebhookPayload::parse` reads it (`400` for a body that is no payload at all). An id
  *    that is not `mybb:<pid>` or `mybb:<pid>.<n>`, a post the plugin is not waiting for, a
- *    verdict for a revision an author's edit has replaced ({@see Submitter::onUpdated}),
+ *    verdict for a revision an edit has replaced ({@see Submitter::onUpdated}),
  *    and a delivery already applied (deliveries repeat) get `200` and nothing else.
  * 5. The verdict is applied ({@see Applier}) — the claim on the row makes sure a repeated or
  *    concurrent delivery applies nothing twice. A verdict for a post the failure mode
@@ -35,20 +35,20 @@ use Minos\Client\WebhookPayload;
  *    ({@see Applier::late}); a moderator's decision stays final. A verdict for a post the
  *    failure mode held after its timeout (`fail-closed`, `timeout`) is applied as if it
  *    had come in time ({@see Applier::verdict}: shared rule A6), while the post is still
- *    in the queue — a moderator who approved or deleted it, or edited it, decided; an
- *    author's edit started a new revision, which this verdict is not about. When applying throws, the
+ *    in the queue — a moderator who approved or deleted it decided; an edit started a new
+ *    revision, which this verdict is not about. When applying throws, the
  *    claim is given back and the answer is `500`, so the gateway delivers again and the
  *    redelivery applies the verdict ({@see Applier::failedStep}: after three failures the
  *    post is left to a human). A verdict that is not applied because a person decided
- *    first — a moderator approved, deleted or edited the post, or its author edited it
- *    since (an older revision) — still brings its `wsparcie` to the moderators, once per
+ *    first — a moderator approved or deleted the post, or somebody edited it since (an
+ *    older revision) — still brings its `wsparcie` to the moderators, once per
  *    revision, and changes nothing else ({@see Applier::supportAfterDecision}, A7).
  *    When that report cannot be written, the signal's claim is given back and the answer
  *    is `500`, so the redelivery raises it. The same for the report of a verdict this
  *    delivery applied ({@see SignalError}): the verdict stands, the answer is `500`, and
  *    the redelivery, finding the outcome recorded, raises the report.
  *    A delivery that finds its revision's row claimed by another step — the task timing it
- *    out, a moderator's edit, another delivery — gets `503`: what that step decides is not
+ *    out, another delivery — gets `503`: what that step decides is not
  *    known yet, and the redelivery meets it (applies the verdict late or as on time, or
  *    raises the signal after the decision).
  * 6. The answer is a bare `200`; the gateway discards its body. The work in step 5 is a
@@ -143,7 +143,7 @@ final class Receiver
             return 200; // unknown
         }
         if ((int)$row['rev'] !== $rev) {
-            // A revision an author's edit has since replaced: not applied, but its `wsparcie`
+            // A revision an edit has since replaced: not applied, but its `wsparcie`
             // still reaches the moderators (A7).
             if ($rev < (int)$row['rev']) {
                 try {
@@ -187,8 +187,8 @@ final class Receiver
                 return 500;
             }
         } else {
-            // Already applied (deliveries repeat), or a person decided first — approved,
-            // deleted or edited the post: nothing of the verdict is applied, but its
+            // Already applied (deliveries repeat), or a person decided first — approved or
+            // deleted the post: nothing of the verdict is applied, but its
             // `wsparcie` still reaches the moderators, once (A7).
             try {
                 $raised = $this->applier->supportAfterDecision($row, $payload, $rev, $now);
@@ -196,8 +196,8 @@ final class Receiver
                 return 500; // the signal's claim was given back: the gateway delivers again
             }
             if (!$raised && $this->inFlight($pid)) {
-                // Another step holds this revision's row (the task's timeout, a moderator's
-                // edit, another delivery): its outcome is not known yet, so this verdict
+                // Another step holds this revision's row (the task's timeout, another
+                // delivery): its outcome is not known yet, so this verdict
                 // is neither applied nor its signal raised. The gateway delivers again and
                 // the redelivery meets the outcome.
                 return 503;
@@ -219,8 +219,7 @@ final class Receiver
     /**
      * Whether a row is one the failure mode held because no verdict came in time
      * (`fail-closed`), and its post is still in the queue: nobody approved or deleted it
-     * since. A moderator's edit marks the row decided ({@see Submitter::onUpdated}), an
-     * author's starts a new revision; a text changed past the edit hook is caught by the
+     * since. An edit starts a new revision ({@see Submitter::onUpdated}); a text changed past the edit hook is caught by the
      * digest ({@see Applier::verdict}).
      *
      * @param array<string,mixed> $row The row.

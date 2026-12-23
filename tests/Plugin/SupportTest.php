@@ -193,39 +193,6 @@ final class SupportTest extends PluginTestCase
     }
 
     /**
-     * A verdict with `wsparcie` that comes while a moderator's edit holds the row is not
-     * acknowledged; delivered again after the edit, it raises the report with the note that
-     * the verdict came after the moderator's decision, and changes nothing else.
-     */
-    public function testASignalThatComesDuringAModeratorsEditReachesTheModerators(): void
-    {
-        $pid = $this->heldReply('Moderator właśnie poprawia ten post.');
-        $GLOBALS['minos_test']['moderators'] = [self::UID];
-        $forum = $this->forum;
-        $during = null;
-        $this->forum->db->beforeNextWrite("verdict='" . Status::REASON_EDITED . "'",
-            static function () use ($forum, $pid, &$during): void {
-                $during = [$forum->row($pid)['status'], $forum->deliver(self::support($pid)), count($forum->reports())];
-            });
-
-        $this->forum->edit($pid, 'Wersja moderatora.');
-
-        self::assertNotNull($during, 'the guard: the delivery came during the edit');
-        self::assertSame(Status::APPLYING, $during[0], 'the guard: the edit held the row');
-        self::assertGreaterThanOrEqual(500, $during[1], 'not acknowledged while the edit applied the row');
-        self::assertSame(0, $during[2]);
-        self::assertSame(Status::SUPERSEDED, $this->forum->row($pid)['status'], 'the edit was applied');
-
-        self::assertSame(200, $this->forum->deliver(self::support($pid)));
-
-        $reports = $this->forum->reports();
-        self::assertSame([$pid], array_map('intval', array_column($reports, 'id')));
-        self::assertSame($this->forum->platform()->lang('minos_support_report_after_decision', 'bezpieczne'), $reports[0]['reason']);
-        self::assertSame([0, Status::SUPERSEDED], [(int)$this->forum->post($pid)['visible'], $this->forum->row($pid)['status']]);
-        self::assertSame([], self::moderation(), 'the moderator\'s decision stands');
-    }
-
-    /**
      * The ModCP's report list (`modcp.php`, `action=reports`) fills the "last report" cell
      * only for a reporter with an id, and its template reads it anyway: for the plugin's own
      * report (uid 0) the `modcp_reports_report` hook fills it, escaped. A user's report, and
@@ -576,8 +543,7 @@ final class SupportTest extends PluginTestCase
         $this->forum->edit($edited, 'Poprawiony przez moderatora, inną treścią.');
         $GLOBALS['minos_test']['moderators'] = [];
         $GLOBALS['minos_test']['moderation'] = [];
-        self::assertSame([Status::SUPERSEDED, Status::REASON_EDITED],
-            [$this->forum->row($edited)['status'], $this->forum->row($edited)['verdict']], 'the guard: the edit decided it');
+        self::assertSame('1', (string)$this->forum->row($edited)['rev'], 'the guard: the edit started a new revision');
 
         foreach ([$approved, $deleted, $edited] as $pid) {
             self::assertSame(200, $this->forum->deliver(self::support($pid, ['kwalifikacja' => 'zablokowane'])));

@@ -358,8 +358,8 @@ final class Applier
 
     /**
      * Whether a person decided about a post before this verdict could act on it — what the
-     * report of {@see supportAfterDecision} notes. Yes for an older revision (its author
-     * edited the post since), a post a moderator edited (`superseded`), deleted or whose
+     * report of {@see supportAfterDecision} notes. Yes for an older revision (somebody
+     * edited the post since), a post a moderator approved or deleted (`superseded`), or whose
      * visibility differs from what the row's outcome left. No when the plugin's own
      * outcome still stands: the verdict was applied, and only its report failed and was
      * given back ({@see signalSupport}), or the row was left to a human (`apply_error`).

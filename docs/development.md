@@ -130,9 +130,9 @@ push out. (`nieocenione` carries no `wsparcie`: `WebhookPayload::parse` reads no
 payload without a verdict.) Verified on a live forum: `k41_support`.
 
 The signal comes even when a person decided first (A7, the owner's decision of
-2026-11-01): a verdict the plugin does not apply — a moderator approved, soft-deleted or
-edited the post while it waited, or after the failure mode held it for its timeout or
-published it; its author edited it since, so the verdict is about an older revision — still
+2026-11-01): a verdict the plugin does not apply — a moderator approved or soft-deleted
+the post while it waited, or after the failure mode held it for its timeout or published it;
+somebody edited it since, so the verdict is about an older revision — still
 adds the report, with the comment `minos_support_report_after_decision` ("the verdict came
 after a moderator's decision or an edit of the post: the plugin did not change the post"),
 and nothing else of the verdict is applied: the post stays visible, deleted or held as the
@@ -148,7 +148,7 @@ that comes before the report is written raises no second one with the note, and 
 the late path claims again (a cut text's `bezpieczne` keeps `auto_published`) finds the
 revision signalled. A repeated delivery therefore adds no second report even after a
 moderator closed the first. A delivery that finds the row `applying` and takes no signal —
-the task timing the post out, a moderator's edit or another delivery holds it — answers
+the task timing the post out or another delivery holds it — answers
 `503`: that step's outcome is not known yet, and the gateway's redelivery meets it (the
 verdict applied late or as on time, or the signal raised after the decision); a `200` there
 would lose the verdict and its `wsparcie` for good. A report after a decision that cannot
@@ -363,12 +363,12 @@ insert ─► retry ──202──► pending ──webhook──► applying �
 pending/retry older than the timeout (≥ 20 min) ─► failure mode (timeout)
 fail-open ─► published + auto_published ──late webhook──► applying ─► held | censored | published
 fail-closed timeout ─► held (timeout) ──late webhook, post still in the queue──► applying ─► as on time
-  (a moderator approved, deleted or edited it, or an author's edit started a new revision ─► nothing)
+  (a moderator approved or deleted it, or an edit started a new revision ─► nothing)
 a "retry" answer ─► the shared pause: nothing sent before its end (below)
-an author's edit while retry/pending, or of a post held as timeout/config_error/text_error/no_text,
+an edit while retry/pending, or of a post held as timeout/config_error/text_error/no_text,
   that changes the text to send ─► rev + 1, retry due now, a fresh timeout
   (sent by the task as mybb:<pid>.<rev>)
-a moderator's edit while retry/pending ─► superseded (the post stays in MyBB's queue)
+a post approved or deleted by a moderator before its next step ─► superseded
 an edit of an auto-published post ─► auto_published = 0 (a late verdict no longer applies)
 applying for more than 5 min ─► back to claimed_from (the task)
 ```
@@ -414,8 +414,8 @@ applying for more than 5 min ─► back to claimed_from (the task)
   characters as on time). The receiver claims such a row only while its post is still in
   the queue (`visible = 0`; `Platform::claimTimedOut`, one conditional `UPDATE` on
   `status = 'held' AND verdict = 'timeout'` and the revision). A moderator who approved or
-  deleted the post decided: the row stays as the failure mode left it. A moderator's edit
-  marks it `superseded` (`edited`), an author's edit starts a new revision (the late
+  deleted the post decided: the row stays as the failure mode left it. An edit, a
+  moderator's too, starts a new revision (the late
   verdict is about the old one), and a text changed past the edit hook fails the digest
   (`text_changed`, the post stays held). A row held for any other reason (a verdict, a
   configuration error, a limit) takes no later verdict; no verdict can come for those.
@@ -448,8 +448,7 @@ applying for more than 5 min ─► back to claimed_from (the task)
 - Before applying, the post is read again: gone → `gone`; no longer unapproved (a moderator
   acted) → `superseded`.
 - An edit of a waiting post (`datahandler_post_update`, which MyBB runs before it writes the
-  new text) makes the coming verdict stale. By anyone who is not a moderator of the post's
-  forum (`is_moderator($fid, '', <current user>)`, the check `update_post` itself makes),
+  new text) makes the coming verdict stale. Whoever edits, the author or a moderator (S3),
   the row starts a new revision (`Platform::revise`, one conditional `UPDATE`): `rev` + 1,
   `retry` due now, `submitted_at` = now (a fresh timeout), nothing of the earlier attempt
   kept (digest, attempts, outcome). The same for a row the failure mode held because no
@@ -458,9 +457,11 @@ applying for more than 5 min ─► back to claimed_from (the task)
   receiver accepts `mybb:<pid>` and `mybb:<pid>.<n>` (n ≥ 1, no leading zero) and applies a
   verdict only to the row's current revision: its claim names the revision, so an edit
   between the receiver's read and its claim wins. A verdict for another revision gets `200`
-  and nothing else but its `wsparcie` signal (below). A moderator's edit of a waiting post, or of one held for its timeout,
-  leaves it to humans: `superseded` with `edited`, nothing sent, no late verdict applied,
-  listed on the ACP page. Edits of published posts are not
+  and nothing else but its `wsparcie` signal (below). An edit that leaves the text to send as
+  it was starts nothing: the verdict on its way is about this text; only on a post the failure
+  mode published does a moderator's save clear `auto_published` all the same (A3). A moderator
+  decides by approving or deleting the post, and the task then sends nothing. A row an earlier
+  version left as `superseded` with `edited` keeps that until it is forgotten. Edits of published posts are not
   assessed again (shared rule S6: adopted, implemented after the gateway's capacity decision).
 - Who can edit a post in the moderation queue, in MyBB 1.8.41: its forum's moderators, and
   its author only while the board setting `showownunapproved` ("Access Own Unapproved
@@ -537,7 +538,7 @@ those of the locked client, `v0.3.0`.
 | `S1` | `tekst` is what the reader sees; never an `href` | `[url=X]Y[/url]` is sent as `Y` alone (a `data:` address, which MyBB shows instead of a link, as the address), and `X` counts as a link however it is written (MyBB's link patterns, `http://` in front where MyBB puts it: `Text::urls`); in a forum with MyCode off MyBB shows a `[url]` as typed and links nothing, so only an address the reader sees in it counts, as a bare one; an HTML forum's `alt`/`title` next to the text; `LinksAndImagesTest`, `TextTest` |
 | `F7`, `S2` | an image's address is not text and not a link | `[img]` MyBB shows as an image (its image MyCode on) and `<img>` on an HTML forum add only their `alt` beside other text, never the address (`Text::visible`; an `[img]`'s `alt` as `mycode_parse_img` builds it from the address's last part, `Text::imageAlt`), no text alone (`Text::shows`) and no link (`Text::sourceOf` with the forum's options); an `[img]` MyBB shows as a link (image MyCode off) or leaves as typed is text and a link; `LinksAndImagesTest` |
 | `S2` | links, domains, first post; never account data | `meta.links`, `meta.link_domains` (at most 10 registrable domains, `Text::linkDomains`) and `meta.author_first_post` from `postnum` (not sent for a guest); never an e-mail, IP, uid or login; `SubmissionTest::testTheBodyCarriesTheItemAndNothingAboutTheAuthor`, `testAuthorFirstPostComesFromPostnumAndIsOmittedForGuests`, `TextTest::testLinksAndTheirRegistrableDomains`, `LinksAndImagesTest` |
-| `S3` | an edit of a waiting post is `<id>.<n>`; an older revision's verdict is ignored | `mybb:<pid>` and `mybb:<pid>.<n>` (`Submitter::ID_PREFIX`, `REVISION_SEPARATOR`); an author's edit of a waiting post, or of one the failure mode held without a verdict for its text (`Status::REVISED_REASONS`), starts the next revision (`Platform::revise`), sent by the task; a verdict for an older revision gets `200` and only its `wsparcie` (A7); `RevisionTest`. odstępstwo: S3 — a moderator's edit of a waiting post (or of one held for its timeout) is not reassessed: the row becomes `superseded` (`edited`), nothing is sent and the post stays in the queue for the moderator, who has it in front of them; in MyBB the queue is edited almost only by moderators (`showownunapproved` off by default), while WP and phpBB reassess any edit; kept for 0.1.0, README says so (minos-moderation/minos#136); `RevisionTest::testAModeratorsEditOfAWaitingPostIsLeftToThemAndListed` |
+| `S3` | an edit of a waiting post is `<id>.<n>`; an older revision's verdict is ignored | `mybb:<pid>` and `mybb:<pid>.<n>` (`Submitter::ID_PREFIX`, `REVISION_SEPARATOR`); an edit of a waiting post by its author or a moderator, or of one the failure mode held without a verdict for its text (`Status::REVISED_REASONS`), starts the next revision (`Platform::revise`), sent by the task; a verdict for an older revision gets `200` and only its `wsparcie` (A7); `RevisionTest` (a moderator's: `testAModeratorsEditIsSentAgainAsTheNextRevision`), `PollAndSubjectTest::testAModeratorsPollEditOfAWaitingThreadIsTheNextRevision` |
 | `S4a`, `S4b`, `S4c` | above 3000 characters: the beginning is assessed, the decision is `nieocenione`; the note; `ocenzurowane` never applied automatically | `Text::forPost` cuts at 3000 characters (`truncated`); a `bezpieczne` on a cut post goes to the failure mode (`truncated`, noted "wpis dłuższy niż 3000 znaków — oceniono początek" in the queue and the ACP; fail-open publishes it marked `auto_published`); a mask on a cut post is never published (`Applier::censor`); `zablokowane` still holds; `TextTest::testTheCutIsAtThreeThousandCharactersNotBytes`, `ReceiverTest::testASafeVerdictOnACutPostFollowsTheFailureMode`, `testABlockedCutPostIsStillBlocked`, `testCensoredStaysInTheQueueWhenTheMaskCannotStandForThePost` |
 | `S5` | a topic's title (a visible reply subject, a poll) is part of `tekst`; a title is never changed | `Text::ofPost`: a thread's subject and its poll in front of its first post, a reply's own subject when its author changed MyBB's default (`Text::ownSubject`, decided at the first send); a mask in a title, subject or poll holds the post; `PollAndSubjectTest`, `TextTest::testANewThreadsSubjectIsAssessedInFrontOfItsPost` |
 | `S6` | an edit of a published post is reassessed (after the capacity decision) | not implemented yet, as the rule allows until the gateway's capacity decision: an edit of a published post is not sent again (README, "Ograniczenia"); `PollAndSubjectTest::testAPollAddedAfterPublicationIsNotSent` |
@@ -547,7 +548,7 @@ those of the locked client, `v0.3.0`.
 | `A3` | fail-open is marked; a late verdict applies | `auto_published = 1`; `Applier::late` applies a late verdict while the post is public and untouched (back to the queue, masked, confirmed); a moderator's action or an edit ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModePublished`, `testALateCensoredVerdictFollowsTheSetting`, `testAModeratorsDecisionOnAnAutoPublishedPostStaysFinal` |
 | `A4` | notifications once, sent by the plugin where approval sends none | MyBB sends subscription notifications only for a post visible at once and none on approval: `Applier::publish` sends them itself (`Platform::notifySubscribers`, setting `minos_notify_subscribers`), never again for a late verdict, never for a moderator's approval; `NotificationTest`, live `k31_notifications` |
 | `A5` | a hold is the platform's own state | MyBB's own moderation path: `moderateposts` raised for the request (`Submitter::onValidate`), the post `visible = 0` in MyBB's queue; approvals and soft deletions through `Moderation` (`Platform`); `SubmissionTest::testANewReplyIsHeldAndSentOnce`, `testTheUsersModerationFlagIsRestoredAfterTheInsert` |
-| `A6` | a late verdict also applies to a post the failure mode held | `Receiver::heldOnlyForTime` and `Platform::claimTimedOut`: a post held for its timeout (`fail-closed`, `timeout`) and still in the queue gets the verdict as on time (`Applier::verdict`); a moderator's approval, deletion or edit, or an author's edit (a new revision), ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModeHeldForItsTimeout`, `testEveryLateVerdictAfterATimeoutIsAppliedAsOnTime`, `testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn`, `testOnlyAHoldForTheTimeoutTakesALateVerdict` |
+| `A6` | a late verdict also applies to a post the failure mode held | `Receiver::heldOnlyForTime` and `Platform::claimTimedOut`: a post held for its timeout (`fail-closed`, `timeout`) and still in the queue gets the verdict as on time (`Applier::verdict`); a moderator's approval or deletion, or an edit (a new revision), ends it; `ReceiverTest::testALateVerdictIsAppliedToAPostTheFailureModeHeldForItsTimeout`, `testEveryLateVerdictAfterATimeoutIsAppliedAsOnTime`, `testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn`, `testOnlyAHoldForTheTimeoutTakesALateVerdict` |
 | `A7` | `wsparcie`: an active signal in the moderators' queue, whatever the verdict | a report in the ModCP's report centre (`Platform::reportForSupport`), the row on the ACP's support list; never deleted, rejected or hidden automatically. Also after a person's decision (a moderator's approval, deletion or edit, an author's edit: an older revision), with a note saying so and the post left as the person left it; once per post and revision; `SupportTest`, `EndToEndTest`, live `a7_support_after_decision` |
 | `A8` | the plugin's own data is kept 30 days; the platform's records follow the forum's rules | `Task::forget` (also while switched off): decided rows — the verdict, the categories, the original of a published censored post, the mask of a held one — 30 days after their decision (`Task::DECIDED_RETENTION_S`), log entries after 30 days, a report of a wrong verdict 30 days after the decision whatever its state (`Platform::pruneReports`); the sent text is never stored (its digest only), but for the text a waiting report holds with the consent (R3). What outlives them, the `wsparcie` reports in MyBB's report centre, is named in the README; `TaskTest::testOldLogEntriesAndDecisionsAreForgottenAfterThirtyDays`, `testASwitchedOffPluginStillForgetsOldData` |
 | `R1` | a moderator's decision against a verdict is reported; nothing else is | `Decisions` on `Moderation`'s hooks, `Platform::personDecides` ("Reports of wrong verdicts and the consent" above); `ReportDecisionTest::testAModeratorApprovingABlockedPostIsReportedWithTheVerdictsLabels`, `testEveryWayToRestoreABlockedPostIsOneReport`, `testEveryWayToHideAPostTheGatewayLetThroughIsOneReport`, `testAPostWithoutAVerdictIsNeverReported`, `testADecisionThatAgreesWithTheVerdictIsNotReported`, `testNobodyButAModeratorOfTheForumReports`, `testThePluginsOwnStepIsNoDecisionEvenInAModeratorsRequest`, `testInTheAcpOnlyTheModerationQueueReports`, `testPostsThatGoWithTheirAuthorAreNoDecisions`, `testAThreadHiddenWithVisibleRepliesIsNoReport`, `testAPostItsAuthorTookDownIsNotReportedWhenTheBinIsEmptied`, `testAVerdictOnTheBeginningOfALongPostIsReportedOnlyWhenItBlocked`, `testSwitchedOffNoDecisionIsTakenUp`; on a live forum `LiveForumTest::testAModeratorsDecisionsAreReportedAndTheConsentIsWithdrawn`. What MyBB cannot tell (README, "Ograniczenia"): why a moderator hid a post, another plugin's change in a moderator's request, whether a post was edited since its verdict, which moderator a delayed moderation is; a held `ocenzurowane` a moderator approves is no report (R1 names only the block and the hide) |
