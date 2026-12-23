@@ -69,11 +69,14 @@ final class Status
      */
     public const REASON_TEXT_ERROR = 'text_error';
 
-    /** Recorded in `verdict` when a moderator edited the post before its verdict came. */
+    /**
+     * In `verdict` of a row an earlier version left to the moderator who edited the post before
+     * its verdict came; such an edit starts a new revision now. Kept for the rows still listed.
+     */
     public const REASON_EDITED = 'edited';
 
     /**
-     * The failure-mode reasons after which an author's edit sends the post again, as a new
+     * The failure-mode reasons after which an edit sends the post again, as a new
      * revision: no verdict was ever given for its text ({@see Platform::revise}) — including
      * a post that had no text to assess, which a later body or poll may give it.
      */

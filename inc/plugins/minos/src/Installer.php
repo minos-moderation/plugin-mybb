@@ -119,7 +119,8 @@ final class Installer
         $this->platform->removeSettings();
         $this->platform->removeTask();
         $this->platform->removeState([self::LEAVING, Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE,
-            Submitter::FOREIGN, Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST, Consent::NOT_SAVED]);
+            Submitter::FOREIGN, Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST,
+            ReportSender::WITHDRAW_ENDED, ReportSender::KEY_REFUSED, Consent::NOT_SAVED]);
         if ($this->platform->input('no') === null) {
             $this->platform->dropTables();
         }

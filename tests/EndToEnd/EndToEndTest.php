@@ -132,7 +132,7 @@ final class EndToEndTest extends TestCase
             'revision 1 accepted (202)');
         // The task claims `inflight` to time it out, as its run does first, when the mock
         // delivers its verdict.
-        self::assertTrue($forum->platform()->claimPending($pids['inflight'], time()));
+        self::assertTrue($forum->platform()->claimPending($pids['inflight']));
 
         // Two passes: `[minos:dwa-razy]` is delivered again on the second.
         $first = $this->runCommand([PHP_BINARY, self::MOCK . '/bin/worker.php', '--once'], $mockEnv);

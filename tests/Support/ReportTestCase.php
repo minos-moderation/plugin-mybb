@@ -24,6 +24,9 @@ abstract class ReportTestCase extends PluginTestCase
 
     protected const VERSION = '3f0c9a41d2b7e8c5';
 
+    /** The address the forum is installed with. */
+    protected const GATEWAY = Settings::DEFAULT_GATEWAY_URL;
+
     /** @var ReportTransport */
     protected $gateway;
 
@@ -178,6 +181,28 @@ abstract class ReportTestCase extends PluginTestCase
         }, $this->logEntries());
     }
 
+    /**
+     * A table of the plugin as an earlier version made it: built again without some columns,
+     * its rows kept (SQLite drops a column only since 3.35).
+     *
+     * @param array<int,string> $columns
+     */
+    protected function dropColumns(string $table, array $columns): void
+    {
+        $sql = (string)$this->forum->pdo->query("SELECT sql FROM sqlite_master WHERE name='mybb_" . $table . "'")->fetchColumn();
+        foreach ($columns as $column) {
+            $sql = (string)preg_replace('/,\s*' . $column . ' (?:[^,()]|\([^)]*\))*/', '', $sql, 1, $dropped);
+            self::assertSame(1, $dropped, 'the guard: ' . $column);
+        }
+        $rows = $this->forum->pdo->query('SELECT * FROM mybb_' . $table)->fetchAll(\PDO::FETCH_ASSOC);
+        $this->forum->pdo->exec('DROP TABLE mybb_' . $table);
+        $this->forum->pdo->exec($sql);
+        foreach ($rows as $row) {
+            $this->forum->db->insert_query($table, array_diff_key($row, array_flip($columns)));
+        }
+        self::assertFalse($this->forum->db->field_exists($columns[0], $table));
+    }
+
     /** Everything the plugin's own tables hold, as text. */
     protected function stored(): string
     {
@@ -187,6 +212,12 @@ abstract class ReportTestCase extends PluginTestCase
                 JSON_UNESCAPED_UNICODE);
         }
         return $all;
+    }
+
+    /** @return array{key_fp:string,gateway:string,at:int} The record of texts under the forum's key and address. */
+    protected static function relayedAt(int $at): array
+    {
+        return ['key_fp' => self::fingerprint(), 'gateway' => self::GATEWAY, 'at' => $at];
     }
 
     protected static function fingerprint(string $key = Forum::KEY): string

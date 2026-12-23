@@ -26,6 +26,7 @@ use Moderation;
 final class WithdrawalTest extends ReportTestCase
 {
     private const OTHER_KEY = 'wgb2b_inny_klucz_00000000000';
+    private const OTHER_GATEWAY = 'https://inna-brama.example.com';
 
     // ---------------------------------------------------------------- the setting (R3)
 
@@ -114,6 +115,7 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame([$code, $now + $waitS], [$row['error_code'], (int)$row['retry_at']]);
         self::assertNotSame([], $this->forum->platform()->relayed(), 'the consent still stands');
         self::assertStringContainsString('czekające na potwierdzenie bramy: 1', $this->page());
+        self::assertStringContainsString($code, $this->notice(), 'told on every page, not only beside the setting');
 
         $this->runTask($now + $waitS - 1);
         self::assertCount(1, $this->sentWithdrawals());
@@ -121,6 +123,7 @@ final class WithdrawalTest extends ReportTestCase
         self::assertCount(2, $this->sentWithdrawals());
         self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
         self::assertStringNotContainsString('czekające na potwierdzenie', $this->page());
+        self::assertSame('', $this->notice());
     }
 
     /** @return array<string,array{0:array{status:int,body:string},1:string,2:int}> */
@@ -136,7 +139,7 @@ final class WithdrawalTest extends ReportTestCase
             'a 200 that says no'        => [['status' => 200, 'body' => '{"wycofano": false}'], 'http_200', 60],
             'a 200 that says yes in words' => [['status' => 200, 'body' => '{"wycofano": "true"}'], 'http_200', 60],
             'a refusal'                 => [RecordingTransport::refused(403, 'nie_ta_powierzchnia'), 'nie_ta_powierzchnia', 3600],
-            'an unknown key'            => [RecordingTransport::refused(401, 'brak_klucza'), 'brak_klucza', 3600],
+            'an unknown key'            => [RecordingTransport::refused(401, 'brak_klucza'), 'brak_klucza', 60],
         ];
     }
 
@@ -215,7 +218,7 @@ final class WithdrawalTest extends ReportTestCase
     public function testTheLastChanceIsOneRequest(): void
     {
         foreach (['mybb:1', 'mybb:2'] as $item) {
-            $this->forum->platform()->withdraw(ReportSender::ONE, $item, self::fingerprint(), TIME_NOW + 600);
+            $this->forum->platform()->withdraw(ReportSender::ONE, $item, self::fingerprint(), self::GATEWAY, TIME_NOW + 600);
         }
         (new ReportSender($this->forum->platform(), new Gateway($this->gateway)))
             ->sendWithdrawals(new Settings($this->forum->mybb->settings), TIME_NOW, true);
@@ -227,10 +230,10 @@ final class WithdrawalTest extends ReportTestCase
     {
         $this->relayedText();
         $platform = $this->forum->platform();
-        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
         $all = $platform->openWithdrawals()[0]['wid'];
         for ($i = 1; $i <= ReportSender::BATCH + 5; $i++) {
-            $platform->withdraw(ReportSender::ONE, 'mybb:' . (1000 + $i), self::fingerprint(), TIME_NOW);
+            $platform->withdraw(ReportSender::ONE, 'mybb:' . (1000 + $i), self::fingerprint(), self::GATEWAY, TIME_NOW);
         }
         // As a table restored in another order would have it.
         $this->forum->pdo->exec('UPDATE mybb_minos_withdrawals SET wid=99999 WHERE wid=' . $all);
@@ -248,10 +251,10 @@ final class WithdrawalTest extends ReportTestCase
     public function testAWithdrawalOfEverythingTakesThePlaceOfTheKeysOthers(): void
     {
         $platform = $this->forum->platform();
-        $platform->withdraw(ReportSender::ONE, 'mybb:1', self::fingerprint(), TIME_NOW);
-        $platform->withdraw(ReportSender::ONE, 'mybb:2', self::fingerprint(self::OTHER_KEY), TIME_NOW);
-        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
-        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $platform->withdraw(ReportSender::ONE, 'mybb:1', self::fingerprint(), self::GATEWAY, TIME_NOW);
+        $platform->withdraw(ReportSender::ONE, 'mybb:2', self::fingerprint(self::OTHER_KEY), self::GATEWAY, TIME_NOW);
+        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
+        $platform->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
         self::assertSame([['id', 'mybb:2'], ['wszystkie', '']], $this->open());
     }
 
@@ -259,7 +262,7 @@ final class WithdrawalTest extends ReportTestCase
     public function testAWithdrawalThatThrowsStopsNoOther(): void
     {
         foreach (['mybb:1', 'mybb:2'] as $item) {
-            $this->forum->platform()->withdraw(ReportSender::ONE, $item, self::fingerprint(), TIME_NOW);
+            $this->forum->platform()->withdraw(ReportSender::ONE, $item, self::fingerprint(), self::GATEWAY, TIME_NOW);
         }
         $this->gateway->withdrawals = [new \RuntimeException(Moderation::SECRET_TEXT)];
         $this->runTask();
@@ -280,7 +283,8 @@ final class WithdrawalTest extends ReportTestCase
             $this->saveSettings([Settings::REPORT_CONSENT => '0']);
             $other['sender']->run($settings, time());
         }];
-        $this->runTask(time());
+        // Later than the form's own clock reads, whatever second it is saved in.
+        $this->runTask(time() + 60);
 
         self::assertSame([], $other['gateway']->requests, 'the other run waits');
         self::assertArrayHasKey('tekst', $this->sentReports()[0], 'the guard: the text had left');
@@ -295,7 +299,7 @@ final class WithdrawalTest extends ReportTestCase
         $pid = $this->reported('Tekst w drodze.');
         $this->gateway->during = [function () use ($pid): void {
             foreach ([[ReportSender::ALL, ''], [ReportSender::ONE, 'mybb:' . $pid]] as [$scope, $item]) {
-                $this->forum->platform()->withdraw($scope, $item, self::fingerprint(), TIME_NOW);
+                $this->forum->platform()->withdraw($scope, $item, self::fingerprint(), self::GATEWAY, TIME_NOW);
             }
             $this->forum->pdo->exec("UPDATE mybb_minos_withdrawals SET status='done', handled_at=" . TIME_NOW);
         }];
@@ -304,13 +308,66 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame([], $this->forum->platform()->relayed());
     }
 
+    /** The same, queued long before the text left: its confirmation came while the text was on its way. */
+    public function testAnOldWithdrawalConfirmedBeforeATextArrivedIsAskedForAgain(): void
+    {
+        $this->consent();
+        $this->reported('Tekst w drodze.');
+        $this->gateway->during = [function (): void {
+            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW - 600);
+            $this->forum->pdo->exec("UPDATE mybb_minos_withdrawals SET status='done', handled_at=" . TIME_NOW);
+        }];
+        $this->runTask();
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals());
+    }
+
+    /**
+     * A deactivation asks while a text is on its way, and the text is answered before the
+     * withdrawal is: which came first at the review nobody knows, so it is asked for again.
+     *
+     * @dataProvider textsAnsweredMeanwhile
+     */
+    public function testATextAnsweredWhileTheWithdrawalWaitsKeepsItOpen(bool $startedBefore): void
+    {
+        $this->relayedText('Wcześniejszy tekst.');
+        $this->reported('Tekst w drodze.');
+        $rid = (int)$this->reports()[1]['rid'];
+        $now = time();
+        $starts = function () use ($rid, $now): void {
+            $this->forum->platform()->markRelayed(self::fingerprint(), self::GATEWAY, $rid, $now);
+            $this->forum->pdo->exec("UPDATE mybb_minos_reports SET status='sending', text_out=1, started_at=" . $now . ' WHERE rid=' . $rid);
+        };
+        if ($startedBefore) {
+            $starts();
+        }
+        $other = $this->otherProcess();
+        $other['gateway']->during = [function () use ($rid, $starts, $startedBefore): void {
+            if (!$startedBefore) {
+                $starts();
+            }
+            $this->forum->pdo->exec("UPDATE mybb_minos_reports SET status='sent', text_out=0 WHERE rid=" . $rid);
+        }];
+        $GLOBALS['message'] = '';
+        $other['installer']->deactivate($now);
+        self::assertCount(1, $other['gateway']->requests, 'the guard: it was confirmed');
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertNotSame([], $this->forum->platform()->relayed());
+        self::assertStringContainsString('UWAGA', $GLOBALS['message']);
+    }
+
+    /** @return array<string,array{0:bool}> */
+    public function textsAnsweredMeanwhile(): array
+    {
+        return ['it left before the withdrawal' => [true], 'it left after the withdrawal' => [false]];
+    }
+
     /** Asked for again while its request was on its way: that answer is not the new one's. */
     public function testAnAnswerSaysNothingAboutAWithdrawalAskedForSince(): void
     {
         $this->relayedText();
-        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
         $this->gateway->during = [function (): void {
-            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW + 600);
+            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW + 600);
         }];
         $this->runTask();
         self::assertSame([['wszystkie', '']], $this->open());
@@ -318,7 +375,7 @@ final class WithdrawalTest extends ReportTestCase
 
     public function testTwoRunsDoNotBothSendAWithdrawal(): void
     {
-        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
         $other = $this->otherProcess();
         $this->gateway->during = [function () use ($other): void {
             $other['sender']->run(new Settings($this->forum->mybb->settings), TIME_NOW);
@@ -424,13 +481,38 @@ final class WithdrawalTest extends ReportTestCase
 
         $this->gateway->withdrawals = [RecordingTransport::refused(503, 'magazyn_niedostepny', 3600)];
         $this->runTask($now + 7200);
-        self::assertTrue(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()), 'its last answer is another');
-        $this->gateway->withdrawals = [RecordingTransport::refused(401, 'brak_klucza')];
-        $this->runTask($now + 10800);
-        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        self::assertSame('magazyn_niedostepny', $this->forum->platform()->openWithdrawals()[0]['error_code'], 'the guard');
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()), 'one such answer is enough');
 
-        $this->forum->platform()->markRelayed(self::fingerprint(), 1, $now + 14400);
+        $this->forum->platform()->markRelayed(self::fingerprint(), self::GATEWAY, 1, $now + 14400);
         self::assertTrue(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()), 'the key worked again since');
+    }
+
+    /**
+     * A revoked key: the new one may be typed at once, and the old one's withdrawal goes on.
+     * One post's withdrawal, confirmed, is no confirmation for the rest of the key's texts.
+     */
+    public function testOnlyAWithdrawalOfEverythingEndsTheRecordOfAKeysTexts(): void
+    {
+        $this->relayedText();
+        $this->relayedText('Drugi przekazany tekst.');
+        $consent = $this->otherProcess()['consent'];
+        self::assertTrue($consent->withdrawOne((int)$this->reports()[0]['rid'], TIME_NOW));
+        $this->runTask(TIME_NOW + 60);
+        self::assertCount(1, $this->sentWithdrawals(), 'the guard: confirmed');
+        self::assertNotSame([], $this->forum->platform()->relayed());
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(Forum::KEY, $this->forum->mybb->settings['minos_api_key'], 'refused');
+
+        self::assertTrue($consent->withdrawOne((int)$this->reports()[1]['rid'], TIME_NOW + 60));
+        $this->gateway->withdrawals = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask(TIME_NOW + 120);
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(self::OTHER_KEY, $this->forum->mybb->settings['minos_api_key']);
+        $this->runTask(TIME_NOW + 180);
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertSame([self::fingerprint()], array_column($this->forum->platform()->openWithdrawals(), 'key_fp'));
+        self::assertCount(2, $this->sentWithdrawals(), 'none under the new key');
     }
 
     public function testAWithdrawalNeverGoesUnderAnotherKey(): void
@@ -456,12 +538,13 @@ final class WithdrawalTest extends ReportTestCase
         $this->consent();
         $this->saveSettings([Settings::REPORT_CONSENT => '0']);
         $this->gateway->withdrawals = [RecordingTransport::refused(503, 'wycofanie_niedostepne', 60)];
-        $this->runTask();
-        $this->runTask(TIME_NOW + 30);
+        $now = time(); // the form saved by it, not by `TIME_NOW`, which is the suite's beginning
+        $this->runTask($now);
+        $this->runTask($now + 30);
         self::assertSame([['wszystkie', '']], $this->open(), 'its key is still set: it is sent again');
 
         $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
-        $this->runTask(TIME_NOW + 60);
+        $this->runTask($now + 60);
         self::assertSame([[], ''], [$this->open(), $this->notice()]);
         self::assertSame([['withdraw_retry', 'wycofanie_niedostepne'], ['withdraw_void', '']], $this->events());
         self::assertCount(1, $this->sentWithdrawals(), 'never under another key');
@@ -472,24 +555,345 @@ final class WithdrawalTest extends ReportTestCase
     {
         $this->relayedText();
         self::assertTrue($this->otherProcess()['consent']->withdrawOne((int)$this->reports()[0]['rid'], TIME_NOW));
-        $open = $this->open();
+        self::assertCount(1, $this->open());
         $this->forum->set(['minos_api_key' => self::OTHER_KEY]); // past the form
         $this->runTask(TIME_NOW + 60);
-        self::assertCount(1, $open);
-        self::assertSame($open, $this->open());
+        self::assertSame([['wszystkie', '']], $this->open(), 'everything of the old key, that text with it');
+    }
+
+    /**
+     * A new key is a leaving for the old one, whatever the consent: what went under the old key
+     * is withdrawn under it alone, and what waits goes under the new one. No answer to the new
+     * key ends that; with the old key gone it ends 30 days later, and says so.
+     */
+    public function testAReplacedKeyIsWithdrawnUnderItselfOrEndsLoudlyAfterThirtyDays(): void
+    {
+        $this->relayedText();
+        $this->reported('Tekst, który czekał na nowy klucz.');
+        $this->gateway->requests = [];
+        $this->forum->set(['minos_api_key' => self::OTHER_KEY]); // past the form: a restored database
+        $now = TIME_NOW + 60;
+        $this->runTask($now);
+        self::assertSame([self::OTHER_KEY], array_column($this->gateway->requests, 'key'));
+        self::assertSame('Tekst, który czekał na nowy klucz.', $this->sentReports()[0]['tekst'] ?? '');
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertStringContainsString('kod: inny_klucz', $this->notice());
+
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->runTask($now + 86400);
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals(), 'the guard: the new key\'s was confirmed');
+        self::assertSame([self::fingerprint()], array_column($this->forum->platform()->openWithdrawals(), 'key_fp'));
+        self::assertCount(1, array_keys($this->events(), ['withdraw_waits', 'inny_klucz'], true), 'logged once');
+
+        $this->runTask($now + 30 * 86400);
+        self::assertCount(1, $this->open());
+        $this->runTask($now + 30 * 86400 + 1);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+        self::assertContains(['withdraw_dropped', 'inny_klucz'], $this->events());
+        $this->saysItEnded('inny_klucz', $now + 30 * 86400 + 1);
+        self::assertCount(1, $this->sentWithdrawals());
+    }
+
+    /** Back in time: sent, and its days are not counted on. */
+    public function testAReplacedKeyThatComesBackWithdrawsItsTexts(): void
+    {
+        $this->relayedText();
+        $this->gateway->requests = [];
+        $this->forum->set(['minos_api_key' => self::OTHER_KEY]);
+        $this->runTask(TIME_NOW + 60);
+        $this->forum->set(['minos_api_key' => Forum::KEY]);
+        $this->gateway->withdrawals = [ReportTransport::silence()];
+        $this->runTask(TIME_NOW + 29 * 86400);
+        self::assertSame(['0', 'siec'], [(string)$this->forum->platform()->openWithdrawals()[0]['waits_since'],
+            $this->forum->platform()->openWithdrawals()[0]['error_code']]);
+        $this->runTask(TIME_NOW + 40 * 86400);
+        self::assertSame([Forum::KEY, Forum::KEY], array_column($this->gateway->requests, 'key'));
+        self::assertSame([[], ''], [$this->open(), $this->notice()]);
+    }
+
+    /** The run began with the old key: after the change it sends no withdrawal under it (R5). */
+    public function testAKeyReplacedDuringARunStopsItsWithdrawals(): void
+    {
+        $this->relayedText();
+        $this->forum->platform()->markRelayed(self::fingerprint(), self::OTHER_GATEWAY, 1, TIME_NOW);
+        $this->gateway->requests = [];
+        $this->consent('0');
+        $this->gateway->during = [function (): void {
+            $this->forum->set(['minos_api_key' => self::OTHER_KEY]);
+        }];
+        $now = time();
+        $this->runTask($now);
+        self::assertCount(1, $this->gateway->requests);
+        $row = $this->forum->platform()->openWithdrawals()[0];
+        self::assertSame(['0', '0'], [(string)$row['attempts'], (string)$row['retry_at']], 'as if it was never taken');
+        $this->forum->set(['minos_api_key' => Forum::KEY]);
+        $this->runTask($now);
+        self::assertSame([[], 2], [$this->open(), count($this->gateway->requests)]);
     }
 
     /** The same with no run since the key was replaced: nothing to send, nothing to warn about. */
     public function testADeactivationDoesNotWarnAboutAReplacedKeyThatRelayedNothing(): void
     {
-        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), TIME_NOW);
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), self::GATEWAY, TIME_NOW);
         $GLOBALS['message'] = 'OK';
         minos_deactivate();
         self::assertSame([[], 'OK', []], [$this->open(), $GLOBALS['message'], $this->gateway->requests]);
     }
 
-    /** The narrowing of R6: counted from the first `brak_klucza`, not from the withdrawal. */
-    public function testAWithdrawalOfAnUnknownKeyIsForgottenThirtyDaysAfterTheFirstSuchAnswer(): void
+    // ---------------------------------------------------------------- the address (R6, R7)
+
+    /**
+     * The text is at the review of the gateway it was sent to: its withdrawal goes there, under
+     * the same key, though the settings name another gateway by then. What another one confirms
+     * says nothing about it.
+     */
+    public function testAWithdrawalGoesToTheGatewayTheTextWentTo(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->gateway->requests = [];
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
+        $now = time();
+        $this->runTask($now);
+        self::assertSame([[self::OTHER_GATEWAY, Forum::KEY], [self::GATEWAY, Forum::KEY]], $this->whereTo(),
+            'and no wait of one gateway holds the other\'s');
+        self::assertSame([self::GATEWAY], array_column($this->forum->platform()->relayed(), 'gateway'));
+        self::assertTrue(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        self::assertStringContainsString('pod poprzednim adresem bramy, ' . self::GATEWAY, $this->notice());
+        self::assertStringContainsString('siec', $this->notice());
+
+        $this->gateway->requests = [];
+        $this->runTask($now + 60);
+        self::assertSame([[self::GATEWAY, Forum::KEY]], $this->whereTo());
+        self::assertSame([[], [], ''], [$this->open(), $this->forum->platform()->relayed(), $this->notice()]);
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+    }
+
+    /** Changed while the text is on its way, and to something no request can go to. */
+    public function testAnAddressReplacedWhileATextIsOnItsWayDoesNotLoseTheWithdrawal(): void
+    {
+        $this->consent();
+        $this->reported('Tekst w drodze.');
+        $this->gateway->reports = [ReportTransport::silence()];
+        $this->gateway->withdrawals = [ReportTransport::silence()];
+        $this->gateway->during = [function (): void {
+            $this->saveSettings(['minos_gateway_url' => 'nie-adres', Settings::REPORT_CONSENT => '0']);
+        }];
+        $now = time() + 60; // later than the form's own clock
+        $this->runTask($now);
+        self::assertArrayHasKey('tekst', $this->sentReports()[0], 'the guard: the text had left');
+        self::assertCount(1, $this->open(), 'the guard: not confirmed');
+        $this->runTask($now + 60);
+        self::assertSame([['wszystkie' => true], ['wszystkie' => true]], $this->sentWithdrawals());
+        self::assertSame(self::GATEWAY, end($this->gateway->requests)['url']);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+    }
+
+    /** Sent with no answer to one gateway, then again to the next: either may have the text. */
+    public function testOnePostsTextIsWithdrawnFromEveryGatewayItWentTo(): void
+    {
+        $this->relayedText('Inny, wcześniejszy tekst.'); // under the first address, long before
+        $this->forum->pdo->exec('UPDATE mybb_minos_relayed SET relayed_at=relayed_at-900');
+        $pid = $this->reported('Tekst bez odpowiedzi.');
+        $this->gateway->reports = [ReportTransport::silence()];
+        $this->runTask();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->runTask(TIME_NOW + 60);
+        self::assertSame('sent', $this->reports()[1]['status'], 'the guard: the second gateway took it');
+
+        $this->gateway->requests = [];
+        self::assertTrue($this->otherProcess()['consent']->withdrawOne((int)$this->reports()[1]['rid'], TIME_NOW + 60));
+        $this->runTask(TIME_NOW + 120);
+        self::assertSame([['id' => 'mybb:' . $pid], ['id' => 'mybb:' . $pid]], $this->sentWithdrawals());
+        self::assertEqualsCanonicalizing([[self::GATEWAY, Forum::KEY], [self::OTHER_GATEWAY, Forum::KEY]], $this->whereTo());
+        self::assertSame('0', (string)$this->reports()[1]['text_at']);
+        self::assertNotSame('0', (string)$this->reports()[0]['text_at'], 'the other post\'s text stays');
+    }
+
+    /** With no answer from the first, its withdrawal is what is left, and it is told. */
+    public function testAnUninstallAsksEveryGatewayATextWentToOnce(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->gateway->requests = [];
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
+        $this->uninstall(true);
+        self::assertSame([[self::OTHER_GATEWAY, Forum::KEY], [self::GATEWAY, Forum::KEY]], $this->whereTo());
+        self::assertStringContainsString('UWAGA', (string)$this->forum->lang->success_plugin_uninstalled);
+        self::assertSame([self::GATEWAY], array_column($this->forum->platform()->openWithdrawals(), 'gateway'));
+    }
+
+    public function testAnUninstallNeverWaitsForMoreThanThreeGateways(): void
+    {
+        for ($i = 1; $i <= ReportSender::LAST_CHANCE + 1; $i++) {
+            $this->forum->platform()->markRelayed(self::fingerprint(), 'https://brama' . $i . '.example.com', $i, TIME_NOW);
+        }
+        $this->uninstall(true);
+        self::assertCount(ReportSender::LAST_CHANCE, $this->gateway->requests);
+        self::assertSame(self::GATEWAY, $this->gateway->requests[0]['url'], 'the one that is set is always asked');
+        self::assertStringContainsString('UWAGA', (string)$this->forum->lang->success_plugin_uninstalled);
+    }
+
+    /** Nobody answers at the address any more: 30 days after it was replaced, and says so. */
+    public function testAReplacedAddressThatNeverConfirmsEndsLoudlyAfterThirtyDays(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::withdrawn()] + array_fill(0, 9, ReportTransport::silence());
+        $now = time();
+        $this->runTask($now);
+        $this->runTask($now + 30 * 86400);
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertStringContainsString('pod poprzednim adresem bramy, ' . self::GATEWAY, $this->notice());
+        self::assertCount(3, $this->sentWithdrawals(), 'the guard: asked for again there');
+
+        $this->runTask($now + 30 * 86400 + 1);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+        self::assertContains(['withdraw_dropped', 'inny_adres'], $this->events());
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        $this->saysItEnded('inny_adres', $now + 30 * 86400 + 1);
+    }
+
+    /** Set again in time: its days are not counted on. */
+    public function testAnAddressThatComesBackIsAskedWithoutAnEnd(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->consent('0');
+        $this->gateway->withdrawals = array_fill(0, 9, ReportTransport::silence());
+        $this->runTask(time());
+        $this->saveSettings(['minos_gateway_url' => self::GATEWAY]);
+        $this->runTask(time() + 29 * 86400);
+        $this->runTask(time() + 40 * 86400);
+        self::assertSame([['wszystkie', '']], $this->open());
+    }
+
+    // ---------------------------------------------------------------- a revoked key and its lock (R6)
+
+    /** One address never answers, and the gateway that is set does not know the key: a new one is taken at once. */
+    public function testADeadOldAddressDoesNotKeepARevokedKeyLocked(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->relayedText('Tekst pod nowym adresem.');
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [RecordingTransport::refused(401, 'brak_klucza'), ReportTransport::silence()];
+        $now = time();
+        $this->runTask($now);
+        self::assertSame([self::OTHER_GATEWAY, self::GATEWAY], array_column(array_slice($this->gateway->requests, -2), 'url'),
+            'the guard: which answered what');
+        $this->takesANewKey();
+
+        $this->runTask($now + 60);
+        self::assertCount(2, $this->open(), 'both go on for the old key');
+        $this->runTask($now + 60 + 30 * 86400 + 1);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+        self::assertStringContainsString('zakończyło się bez potwierdzenia', $this->notice());
+    }
+
+    /**
+     * A mistyped address may have got a text; the right one confirmed the withdrawal, and later
+     * the key was revoked: nothing is left to withdraw there, but it answers about the key.
+     */
+    public function testAMistypedAddressDoesNotKeepARevokedKeyLocked(): void
+    {
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->gateway->reports = [ReportTransport::silence()];
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::GATEWAY]);
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::withdrawn(), ReportTransport::silence()];
+        $this->runTask(time());
+        self::assertSame([self::OTHER_GATEWAY], array_column($this->forum->platform()->openWithdrawals(), 'gateway'),
+            'the guard: the right one confirmed');
+        $this->refusesANewKey();
+
+        $this->as(self::UID);
+        $this->gateway->posts = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->heldReply('Post pod unieważnionym kluczem.');
+        $this->takesANewKey();
+        self::assertSame([['wszystkie', '']], $this->open());
+    }
+
+    /** The consent stands, and a report is what meets the refusal: nothing has to be switched off. */
+    public function testAReportRefusedForItsKeyUnlocksItWithTheConsentOn(): void
+    {
+        $this->relayedText();
+        $this->refusesANewKey();
+        $this->reported('Drugi tekst.');
+        $this->gateway->reports = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask(TIME_NOW + 60);
+        $this->takesANewKey();
+
+        $this->runTask(TIME_NOW + 120);
+        self::assertSame([['wszystkie', '']], $this->open(), 'the new key is a leaving for the old one');
+        self::assertSame([self::fingerprint()], array_column($this->forum->platform()->openWithdrawals(), 'key_fp'));
+        self::assertSame('1', $this->forum->platform()->storedSetting(Settings::REPORT_CONSENT));
+        $this->runTask(TIME_NOW + 120 + 30 * 86400 + 1);
+        self::assertSame([], $this->open());
+        self::assertStringContainsString('kod: inny_klucz', $this->notice());
+    }
+
+    public function testATextThatLeftAfterTheRefusalLocksTheKeyAgain(): void
+    {
+        $this->relayedText();
+        $this->as(self::UID);
+        $this->gateway->posts = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->heldReply('Post odrzucony.');
+        self::assertFalse(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
+        self::assertTrue($this->locked(self::OTHER_KEY), 'the refusal says nothing about another key');
+        $this->reported('Tekst po powrocie klucza.');
+        $this->runTask(TIME_NOW + 60);
+        $this->refusesANewKey();
+    }
+
+    /** A replaced address knows nothing about the key at the gateway that is set. */
+    public function testARefusalFromAReplacedAddressUnlocksNothingElse(): void
+    {
+        $this->relayedText();
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->relayedText('Tekst pod nowym adresem.');
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->gateway->withdrawals = [ReportTransport::silence(), RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask(time());
+        self::assertSame(self::GATEWAY, end($this->gateway->requests)['url'], 'the guard: the old one refused it');
+        $this->refusesANewKey();
+    }
+
+    /** Nothing was sent to the address that is gone: nothing is there to withdraw. */
+    public function testAWithdrawalThatCoversNothingEndsWithItsAddress(): void
+    {
+        $this->consent();
+        $this->saveSettings([Settings::REPORT_CONSENT => '0']);
+        $this->saveSettings(['minos_gateway_url' => self::OTHER_GATEWAY]);
+        $this->runTask(time());
+        self::assertSame([[], []], [$this->gateway->requests, $this->open()]);
+        self::assertContains(['withdraw_void', ''], $this->events());
+    }
+
+    /** The files of this version over tables from before the address was kept. */
+    public function testRowsFromBeforeTheAddressWasKeptAreWithdrawnAtTheAddressSet(): void
+    {
+        $this->relayedText();
+        foreach (['minos_reports', 'minos_withdrawals', 'minos_relayed'] as $table) {
+            $this->dropColumns($table, ['gateway']);
+        }
+        $this->consent('0');
+        $this->runTask(time());
+        self::assertSame([], $this->sentWithdrawals(), 'not before the activation');
+        self::assertSame([], $this->events(), 'and with no database error');
+
+        minos_activate();
+        $this->runTask(time());
+        self::assertSame([['wszystkie' => true]], $this->sentWithdrawals());
+        self::assertSame(self::GATEWAY, end($this->gateway->requests)['url']);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+    }
+
+    /** Counted from the first `brak_klucza`, not from the withdrawal, and ended by one after them. */
+    public function testAWithdrawalOfAnUnknownKeyEndsThirtyDaysAfterTheFirstSuchAnswer(): void
     {
         $this->relayedText();
         $this->saveSettings([Settings::REPORT_CONSENT => '0', 'minos_enabled' => '0']);
@@ -505,14 +909,16 @@ final class WithdrawalTest extends ReportTestCase
         self::assertCount(1, $this->open());
         self::assertNotSame('', $this->notice());
 
-        $this->runTask($first + 30 * 86400 + 1);
+        $this->runTask($first + 30 * 86400 + 3600);
         self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
         self::assertContains(['withdraw_dropped', 'brak_klucza'], $this->events());
+        $this->saysItEnded('brak_klucza', $first + 30 * 86400 + 3600);
         $this->runTask($first + 31 * 86400);
         self::assertSame([], $this->open(), 'and is not asked for again');
     }
 
-    public function testARefusedKeyThatAnswersOtherwiseSinceIsNotForgotten(): void
+    /** A `503` neither ends the 30 days nor starts them again; the record outlives them too (R6). */
+    public function testAnotherAnswerThanBrakKluczaNeitherEndsNorResetsTheThirtyDays(): void
     {
         $this->relayedText();
         $this->saveSettings([Settings::REPORT_CONSENT => '0', 'minos_enabled' => '0']);
@@ -523,6 +929,25 @@ final class WithdrawalTest extends ReportTestCase
         $this->gateway->withdrawals = [RecordingTransport::refused(503, 'magazyn_niedostepny', 30)];
         $this->runTask($now + 40 * 86400);
         self::assertSame([['wszystkie', '']], $this->open());
+        self::assertNotSame([], $this->forum->platform()->relayed());
+        self::assertSame([], $this->reports(), 'the guard: what is kept 30 days is gone');
+
+        $this->gateway->withdrawals = [RecordingTransport::refused(401, 'brak_klucza')];
+        $this->runTask($now + 40 * 86400 + 3600);
+        self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+    }
+
+    /** Leaving is no moment to give up: what the gateway refuses then stays, and is told. */
+    public function testADeactivationDoesNotEndAWithdrawalOfAnUnknownKey(): void
+    {
+        $this->relayedText();
+        $this->consent('0');
+        $this->gateway->withdrawals = array_fill(0, 2, RecordingTransport::refused(401, 'brak_klucza'));
+        $this->runTask(time() - 31 * 86400);
+        $GLOBALS['message'] = '';
+        minos_deactivate();
+        self::assertSame([['wszystkie', '']], $this->open());
+        self::assertStringContainsString('UWAGA', $GLOBALS['message']);
     }
 
     // ---------------------------------------------------------------- leaving (R7)
@@ -587,17 +1012,23 @@ final class WithdrawalTest extends ReportTestCase
         self::assertSame('0', (string)$this->task()['enabled']);
     }
 
-    /** The task is off afterwards: the run that has the text on its way withdraws it itself. */
-    public function testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt(): void
+    /**
+     * The task is off afterwards: the run that has the text on its way withdraws it itself, also
+     * when the deactivation's clock reads a later second than the run's.
+     *
+     * @dataProvider clocks
+     */
+    public function testATextOnItsWayDuringADeactivationIsWithdrawnByTheRunThatSentIt(int $aheadS): void
     {
         $this->relayedText('Wcześniejszy tekst.');
         $this->reported('Tekst w drodze.');
         $other = $this->otherProcess();
         $GLOBALS['message'] = '';
-        $this->gateway->during = [static function () use ($other): void {
-            $other['installer']->deactivate(time());
+        $now = time();
+        $this->gateway->during = [static function () use ($other, $now, $aheadS): void {
+            $other['installer']->deactivate($now + $aheadS);
         }];
-        $this->runTask(time());
+        $this->runTask($now);
 
         self::assertSame([['wszystkie' => true]], array_values($other['gateway']->sentTo(Gateway::WITHDRAWAL_PATH)),
             'what was there before goes at once');
@@ -605,6 +1036,12 @@ final class WithdrawalTest extends ReportTestCase
         self::assertArrayHasKey('tekst', $this->sentReports()[1], 'the guard: the text had left');
         self::assertSame([['wszystkie' => true]], $this->sentWithdrawals(), 'and once more after it');
         self::assertSame([[], []], [$this->open(), $this->forum->platform()->relayed()]);
+    }
+
+    /** @return array<string,array{0:int}> */
+    public function clocks(): array
+    {
+        return ['the same second' => [0], 'the next second' => [1], 'another machine\'s clock' => [60]];
     }
 
     /**
@@ -658,6 +1095,44 @@ final class WithdrawalTest extends ReportTestCase
         return ['a deactivation' => [false], 'an uninstall that keeps the tables' => [true]];
     }
 
+    /**
+     * The request died while it waited for the gateway: MyBB still lists the plugin as active, and
+     * its task is off for good. Every ACP page says so, also with the plugin switched off, until
+     * a person deactivates it again.
+     *
+     * @dataProvider waysToLeave
+     */
+    public function testADeactivationKilledHalfWayIsToldUntilItIsDoneAgain(bool $uninstall): void
+    {
+        $this->relayedText();
+        $this->forum->set(['minos_enabled' => '0']);
+        self::assertSame('', $this->notice(), 'the guard: nothing else to tell');
+        $during = '';
+        $this->gateway->during = [function () use (&$during): void {
+            $during = $this->notice(); // what the database holds when the request dies here
+        }];
+        if ($uninstall) {
+            $this->uninstall(true);
+            $this->forum->install([], $this->gateway);
+            self::assertSame('', $this->notice(), 'a new install starts clean');
+        } else {
+            minos_deactivate();
+        }
+        self::assertStringContainsString('nie dobiegło końca', $during);
+        self::assertStringContainsString('dezaktywuj wtyczkę jeszcze raz', $during);
+        self::assertStringContainsString(date('Y-m-d'), $during);
+        if ($uninstall) {
+            return;
+        }
+
+        self::assertStringContainsString('nie dobiegło końca', $this->notice(), 'MyBB still lists it as active');
+        $this->forum->cache->update('plugins', ['active' => []]);
+        self::assertSame('', $this->notice(), 'deactivated: MyBB calls none of its hooks');
+        $this->forum->cache->update('plugins', ['active' => ['minos' => 'minos']]);
+        minos_activate();
+        self::assertSame('', $this->notice());
+    }
+
     /** A run that had already found the plugin on may still clear the mark of F9: activation restores it. */
     public function testAnActivationRestoresTheMarkAnOverlappingRunCleared(): void
     {
@@ -680,7 +1155,7 @@ final class WithdrawalTest extends ReportTestCase
         $platform = $this->forum->platform();
         $rid = (int)$this->reports()[0]['rid'];
         $platform->claimReport($rid, time(), time() - ReportSender::STALE_S);
-        $platform->markRelayed(self::fingerprint(), $rid, time());
+        $platform->markRelayed(self::fingerprint(), self::GATEWAY, $rid, time());
         $GLOBALS['message'] = '';
         minos_deactivate();
         self::assertStringContainsString('UWAGA', $GLOBALS['message']);
@@ -692,7 +1167,7 @@ final class WithdrawalTest extends ReportTestCase
     {
         $this->relayedText();
         // Withdrawals that waited: one of everything takes their place.
-        $this->forum->platform()->withdraw(ReportSender::ONE, 'mybb:1', self::fingerprint(), TIME_NOW);
+        $this->forum->platform()->withdraw(ReportSender::ONE, 'mybb:1', self::fingerprint(), self::GATEWAY, TIME_NOW);
         $this->gateway->during = [function (): void {
             self::assertTrue(minos_is_installed(), 'nothing is removed before the answer');
             self::assertTrue($this->forum->db->table_exists('minos_reports'));
@@ -725,7 +1200,7 @@ final class WithdrawalTest extends ReportTestCase
             }
         } else {
             // One of a replaced key that covers nothing neither goes in its place nor stops it.
-            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), TIME_NOW);
+            $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(self::OTHER_KEY), self::GATEWAY, TIME_NOW);
         }
         $this->gateway->withdrawals = $confirmed ? [] : [ReportTransport::silence()];
         $this->uninstall(true);
@@ -747,12 +1222,13 @@ final class WithdrawalTest extends ReportTestCase
     /** Installed again with no key yet, the plugin keeps that withdrawal for the same key. */
     public function testAnUnconfirmedUninstallWaitsForItsKeyAfterANewInstall(): void
     {
+        $this->relayedText();
         $this->gateway->withdrawals = [ReportTransport::silence()];
         $this->uninstall(true);
         $this->forum->install(['minos_api_key' => '', 'minos_enabled' => '0'], $this->gateway);
         $this->runTask(time() + ReportSender::STALE_S);
         $this->runTask(time() + 29 * 86400);
-        self::assertSame([['wszystkie', '']], $this->open(), 'no key is not another key');
+        self::assertSame([['wszystkie', '']], $this->open(), 'its text is still at the review');
 
         $this->forum->set(['minos_api_key' => Forum::KEY]);
         $this->runTask(time() + 29 * 86400 + 300);
@@ -760,14 +1236,13 @@ final class WithdrawalTest extends ReportTestCase
         self::assertCount(2, $this->sentWithdrawals());
     }
 
-    public function testAWithdrawalThatCoversNothingWaitsThirtyDaysForAClearedKey(): void
+    public function testAWithdrawalThatCoversNothingEndsWithAClearedKey(): void
     {
-        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), TIME_NOW);
+        $this->forum->platform()->withdraw(ReportSender::ALL, '', self::fingerprint(), self::GATEWAY, TIME_NOW);
         $this->forum->set(['minos_api_key' => '']);
-        $this->runTask(TIME_NOW + 30 * 86400);
-        self::assertCount(1, $this->open());
-        $this->runTask(TIME_NOW + 30 * 86400 + 1);
+        $this->runTask(TIME_NOW + 60);
         self::assertSame([], $this->open());
+        self::assertStringNotContainsString('ycofani', $this->notice());
         self::assertContains(['withdraw_void', ''], $this->events());
     }
 
@@ -848,6 +1323,45 @@ final class WithdrawalTest extends ReportTestCase
         minos_uninstall();
         $this->forum->mybb->input = [];
         $this->forum->mybb->request_method = 'get';
+    }
+
+    private function takesANewKey(): void
+    {
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(self::OTHER_KEY, $this->forum->mybb->settings['minos_api_key']);
+    }
+
+    private function refusesANewKey(): void
+    {
+        $this->saveSettings([], ['minos_api_key' => self::OTHER_KEY]);
+        self::assertSame(Forum::KEY, $this->forum->mybb->settings['minos_api_key']);
+    }
+
+    /** Whether a key with a text at the gateway that is set would be locked. */
+    private function locked(string $key): bool
+    {
+        $this->forum->platform()->markRelayed(self::fingerprint($key), self::GATEWAY, 1, TIME_NOW);
+        return ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint($key));
+    }
+
+    /** @return array<int,array{0:string,1:string}> The address and the key of each request. */
+    private function whereTo(): array
+    {
+        return array_map(static function (array $request): array {
+            return [$request['url'], $request['key']];
+        }, $this->gateway->requests);
+    }
+
+    /** Told on every page for 30 days: the withdrawal of a text ended with no confirmation. */
+    private function saysItEnded(string $code, int $at): void
+    {
+        $state = $this->forum->platform()->state(ReportSender::WITHDRAW_ENDED);
+        self::assertSame(['kod' => $code, 'at' => $at], $state);
+        self::assertStringContainsString('zakończyło się bez potwierdzenia (' . date('Y-m-d H:i', $at) . ', kod: ' . $code . '): ',
+            $this->notice());
+        self::assertStringNotContainsString('minos_withdraw_ended', $this->notice());
+        $this->forum->platform()->setState(ReportSender::WITHDRAW_ENDED, ['at' => time() - 30 * 86400 - 60] + $state);
+        self::assertSame('', $this->notice());
     }
 
     private function notice(): string

@@ -109,7 +109,7 @@ function minos_activate()
  */
 function minos_deactivate()
 {
-    \Minos\MyBB\Plugin::instance()->installer->deactivate(TIME_NOW);
+    \Minos\MyBB\Plugin::instance()->installer->deactivate();
 }
 
 /**

@@ -34,10 +34,9 @@ use SplObjectStorage;
  * once when T falls after its timeout (F5c). The task sends nothing before T either, and
  * a run stops at the first batch the gateway asks to retry.
  *
- * An edit of a post still waiting for its verdict ({@see onUpdated}): by its author (anyone
- * but a moderator of its forum), a new revision, sent by the task as `mybb:<pid>.<n>` — a
- * verdict for an earlier revision is then acknowledged and not applied; by a moderator, a
- * human is dealing with it, and nothing is sent.
+ * An edit of a post still waiting for its verdict ({@see onUpdated}), by its author or by a
+ * moderator: a new revision, sent by the task as `mybb:<pid>.<n>` — a verdict for an earlier
+ * revision is then acknowledged and not applied.
  *
  * A post the plugin does not touch: a draft, an edit of a published post, a post in a forum
  * it does not cover, a moderator's post (by setting), a post MyBB holds anyway (the forum moderates
@@ -191,6 +190,9 @@ final class Submitter
         if ($pid <= 0 || (int)($values['visible'] ?? 1) !== 0) {
             return; // not in the queue after all: nothing to decide
         }
+        if (!$this->platform->reportTablesExist()) {
+            return; // the files were replaced without an activation: a moderator decides
+        }
         // The post as stored, as every later rendering reads it (the thread's title, a poll).
         $post = $this->platform->post($pid) ?? [
             'fid' => (int)($data['fid'] ?? 0), 'message' => (string)($data['message'] ?? ''),
@@ -253,20 +255,18 @@ final class Submitter
      * The update hook (`datahandler_post_update`, run before MyBB writes the new text): an
      * edit makes a verdict still to come stale — it would judge text that is gone.
      *
-     * - By the post's author (anyone who is not a moderator of its forum), while the plugin
-     *   waits for the verdict (`pending`, `retry`) or after the failure mode held the post
-     *   because no verdict came ({@see Status::REVISED_REASONS}): a new revision
-     *   ({@see Platform::revise}). The task sends it, not the editor's request.
-     * - By a moderator, while the plugin waits or after the failure mode held the post for its
-     *   timeout (a verdict may still come late, A6): a human is dealing with the post, so
-     *   it is left to them (`superseded`, listed on the ACP page), nothing is sent and no
-     *   verdict is applied any more.
+     * - While the plugin waits for the verdict (`pending`, `retry`) or after the failure mode
+     *   held the post because no verdict came ({@see Status::REVISED_REASONS}): a new revision
+     *   ({@see Platform::revise}), whoever edits, a moderator too (shared rule S3). The task
+     *   sends it, not the editor's request. A moderator's decision about the post is its
+     *   approval or deletion ({@see element}, {@see Applier}), not a change of its text.
      * - A post the failure mode published (`fail-open`): a late verdict would judge text that
      *   is gone, so it no longer applies ({@see Applier::late}). Edits of published posts
      *   are not assessed again.
-     * - An author's edit after which the text to send is the one already sent (its digest
-     *   unchanged — the post saved as it was, an edit reason added) changes nothing: the
-     *   verdict on its way still judges this text.
+     * - An edit after which the text to send is the one already sent (its digest unchanged —
+     *   the post saved as it was, an edit reason added) changes nothing: the verdict on its
+     *   way still judges this text. Only a moderator who saves a post the failure mode
+     *   published has seen it there: no late verdict applies to it (A3).
      *
      * An edit keeps an unapproved post unapproved (MyBB's `update_post`), so the post stays
      * in MyBB's queue throughout.
@@ -319,26 +319,18 @@ final class Submitter
      */
     private function edited(int $pid, int $now, array $changes = []): void
     {
+        if (!$this->platform->reportTablesExist()) {
+            return; // not before an activation; a verdict for the old text fits no other (A1)
+        }
         $post = $this->platform->post($pid);
-        $moderator = $post !== null && $this->platform->isModerator($post['fid'], $this->platform->currentUserId());
-        if ($moderator) {
-            // Waiting, or held for its timeout with a verdict that may still come late: a
-            // human is dealing with it now, and that verdict is no longer applied.
-            if ($this->platform->claimPending($pid, $now) || $this->platform->claimTimedOut($pid, $now)) {
-                $this->platform->updatePending($pid, [
-                    'status' => Status::SUPERSEDED, 'verdict' => Status::REASON_EDITED, 'decided_at' => $now,
-                ]);
+        $row = $post !== null ? $this->platform->pending($pid) : null;
+        $own = $row !== null ? self::ownSubjectAfter($row, $post, $changes) : null;
+        if ($row !== null && $this->sendsTheSameText($row, $changes + $post, (bool)$own)) {
+            if (!$this->platform->isModerator((int)$post['fid'], $this->platform->currentUserId())) {
                 return;
             }
-        } else {
-            $row = $post !== null ? $this->platform->pending($pid) : null;
-            $own = $row !== null ? self::ownSubjectAfter($row, $post, $changes) : null;
-            if ($row !== null && $this->sendsTheSameText($row, $changes + $post, (bool)$own)) {
-                return;
-            }
-            if ($this->platform->revise($pid, $now, $own === null ? null : ($own ? 1 : 0))) {
-                return;
-            }
+        } elseif ($this->platform->revise($pid, $now, $own === null ? null : ($own ? 1 : 0))) {
+            return;
         }
         $this->platform->updatePending($pid, ['auto_published' => 0], Status::PUBLISHED);
     }
@@ -448,8 +440,8 @@ final class Submitter
         $pid = (int)$row['pid'];
         $post = $this->platform->post($pid);
         if ($post === null || $post['visible'] !== 0) {
-            if ($this->platform->claimPending($pid, $now)) {
-                $this->platform->updatePending($pid, [
+            if ($this->platform->claimPending($pid, Status::OPEN, false, self::rev($row))) {
+                $this->platform->finishClaim($pid, [
                     'status' => $post === null ? Status::GONE : Status::SUPERSEDED, 'decided_at' => $now,
                 ]);
             }
@@ -632,6 +624,7 @@ final class Submitter
         // A configuration error. When the gateway names the one item it refused in a batch
         // of several, only that item gets the failure mode; the others go again next run.
         $this->platform->log('config_error', $result['kod'], (int)$batch[0]['row']['pid'], $now);
+        ReportSender::noteRefusedKey($this->platform, $settings, (int)$result['status'], (string)$result['kod'], $now);
         $element = $result['element'];
         foreach ($batch as $position => $entry) {
             if ($element !== null && count($batch) > 1 && $position !== $element) {
@@ -743,8 +736,13 @@ final class Submitter
      */
     private function decideWithout(array $row, string $reason, Settings $settings, int $now): void
     {
-        if ($this->platform->claimPending((int)$row['pid'], $now, Status::OPEN, false, self::rev($row))) {
+        if (!$this->platform->claimPending((int)$row['pid'], Status::OPEN, false, self::rev($row))) {
+            return;
+        }
+        try {
             $this->applier->failure($row, $reason, $settings, $now);
+        } catch (ClaimLost $e) {
+            return; // another step's row by now
         }
     }
 

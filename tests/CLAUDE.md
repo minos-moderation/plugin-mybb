@@ -12,4 +12,6 @@
   (`fixtures/forum-cli.php`) — run the build's staged tree, not the repository's classes.
 - **`Live/` needs a real MyBB 1.8.41 and a database**: only `bin/verify-mybb-1841.sh`
   (and `live.yml`) runs it; the plain `vendor/bin/phpunit` never does.
+- **One clock per test**: read `time()` once into `$now` and count from it. `TIME_NOW` is when
+  the suite began, and a second may pass between two calls of `time()`.
 - **Test data only**: no real posts, keys or secrets.

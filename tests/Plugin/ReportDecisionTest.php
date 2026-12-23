@@ -342,7 +342,7 @@ final class ReportDecisionTest extends ReportTestCase
         $columns = array_keys($this->reports()[0]);
         self::assertSame(['rid', 'pid', 'item_id', 'wersja', 'from_label', 'from_category', 'to_label', 'profile',
             'assessed_text', 'text_sha256', 'status', 'outcome', 'error_code', 'attempts', 'created_at', 'started_at',
-            'retry_at', 'text_out', 'key_fp', 'text_at'], $columns);
+            'retry_at', 'text_out', 'key_fp', 'text_at', 'gateway'], $columns);
         foreach (['Autor Testowy', 'Konto', 'example.com', '203.0.113.77'] as $personal) {
             self::assertStringNotContainsString($personal, $this->stored());
         }
@@ -360,9 +360,10 @@ final class ReportDecisionTest extends ReportTestCase
         $this->saveSettings(['minos_profile' => 'forum_adult'], ['minos_api_key' => 'wgb2b_inny_klucz_000000']);
         self::assertSame([], $this->events());
         self::assertSame(1, (int)$this->forum->post($pid)['visible']);
-        self::assertNull($this->forum->plugin->admin->notice());
+        self::assertStringContainsString('aktywuj ponownie', (string)$this->forum->plugin->admin->notice());
 
         minos_activate();
+        self::assertNull($this->forum->plugin->admin->notice());
         $this->moderate()->unapprove_posts([$pid]);
         $this->moderate()->approve_posts([$pid]);
         self::assertCount(1, $this->reports(), 'the activation created the tables');

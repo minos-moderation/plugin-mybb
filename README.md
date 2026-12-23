@@ -84,8 +84,10 @@ Minos.
    z sygnałem „wsparcie” ma własną listę na tej stronie i zgłoszenie w panelu moderatora).
 
 **Aktualizacja do nowej wersji**: dezaktywuj wtyczkę, podmień pliki i aktywuj ją ponownie.
-Aktywacja dodaje tabele i kolumny, których wymaga nowa wersja (dane zostają); bez
-niej nowa wersja nie zapisze postów do tabeli i nie zgłasza błędnych werdyktów. Posty, które czekały na werdykt w czasie
+Aktywacja dodaje tabele i kolumny, których wymaga nowa wersja (dane zostają). Do tego czasu
+nowa wersja tylko zatrzymuje nowe posty w kolejce moderacji: niczego nie wysyła, nie stosuje
+werdyktów (brama dostaje `503` i ponawia je) ani trybu awaryjnego, a komunikat na każdej
+stronie panelu mówi, co zrobić. Posty zatrzymane w tym czasie rozstrzyga człowiek. Posty, które czekały na werdykt w czasie
 dezaktywacji, wtyczka wysyła ponownie przy pierwszym przebiegu zadania. Aktualizacja nigdy
 nie włącza zgody na przekazywanie tekstów postów; jeśli ta zgoda jest włączona, dezaktywacja
 wycofuje teksty przekazane dotąd (niżej, „Zgłaszanie błędnych werdyktów”).
@@ -216,23 +218,18 @@ Jeśli moderator zdąży zatwierdzić albo usunąć post, zanim nadejdzie werdyk
 rusza — decyzja człowieka wygrywa.
 
 **Poprawka postu czekającego na werdykt.** Werdykt o poprzednim tekście nie ma już
-zastosowania, więc:
-- gdy post poprawia jego autor (ktoś, kto nie jest moderatorem tego forum), wtyczka wysyła
-  poprawiony tekst do oceny jeszcze raz, jako kolejną wersję (`mybb:<numer postu>.1`,
-  `.2`…), z nowym czasem oczekiwania. Wysyła ją zadanie przy najbliższym przebiegu, nie
-  żądanie autora. Werdykt o wcześniejszej wersji, jeśli jeszcze nadejdzie, jest pomijany.
-  Tak samo po poprawce postu, który tryb awaryjny zostawił w kolejce, bo werdykt nie
-  nadszedł w czasie, brama odrzuciła wysyłkę z powodu błędu konfiguracji, nie udało się
-  odczytać tekstu albo post nie miał tekstu do oceny;
-- gdy post poprawia moderator, decyduje człowiek: wtyczka niczego nie wysyła, a post
-  zostaje w kolejce moderacji i na liście „Posty, które wymagają uwagi” (stan
-  „Rozstrzygnięty przez człowieka”, powód „edytowany przez moderatora przed werdyktem”).
-  Tak samo, gdy moderator poprawi post, który tryb awaryjny zostawił w kolejce, bo werdykt
-  nie nadszedł w czasie: spóźniony werdykt nie jest już stosowany. To odstępstwo od
-  wspólnej reguły wtyczek Minos (S3), według której poprawiony post czekający na werdykt
-  jest oceniany ponownie bez względu na to, kto go poprawił (tak robią wtyczki dla
-  WordPressa i phpBB); w tej wersji zostaje, bo moderator ma post przed sobą i sam decyduje,
-  czy go zatwierdzić.
+zastosowania, więc bez względu na to, kto poprawił post — autor czy moderator — wtyczka
+wysyła poprawiony tekst do oceny jeszcze raz, jako kolejną wersję (`mybb:<numer postu>.1`,
+`.2`…), z nowym czasem oczekiwania. Wysyła ją zadanie przy najbliższym przebiegu, nie żądanie
+osoby, która go poprawiła. Werdykt o wcześniejszej wersji, jeśli jeszcze nadejdzie, jest
+pomijany. Tak samo po poprawce postu, który tryb awaryjny zostawił w kolejce, bo werdykt nie
+nadszedł w czasie, brama odrzuciła wysyłkę z powodu błędu konfiguracji, nie udało się odczytać
+tekstu albo post nie miał tekstu do oceny. Zapisanie postu bez zmiany treści niczego nie
+wysyła: werdykt, który jest w drodze, nadal dotyczy tego tekstu.
+
+Moderator, który poprawił post i chce sam o nim zdecydować, zatwierdza go albo usuwa: wtyczka
+już go wtedy nie wysyła, a werdyktu nie stosuje. Post, który tylko poprawił, dostanie werdykt
+o nowym tekście (np. `bezpieczne` go opublikuje).
 
 Własny post w kolejce moderacji autor może poprawić tylko wtedy, gdy forum na to pozwala
 (ustawienie MyBB `showownunapproved`, domyślnie wyłączone); poza tym poprawiają go
@@ -267,14 +264,14 @@ który przyjdzie po publikacji bez oceny (fail-open), nie cofa go do kolejki. Wt
 nie pisze do autora postu. Posty z sygnałem są też na osobnej liście w dzienniku wtyczki.
 
 Zgłoszenie przychodzi także wtedy, gdy człowiek zdecydował pierwszy: moderator zatwierdził,
-usunął albo poprawił post, zanim przyszedł werdykt (również po czasie oczekiwania albo po
-publikacji bez oceny), albo autor poprawił post i werdykt dotyczy jego poprzedniej wersji.
+albo usunął post, zanim przyszedł werdykt (również po czasie oczekiwania albo po publikacji
+bez oceny), albo ktoś poprawił post i werdykt dotyczy jego poprzedniej wersji.
 Komentarz zgłoszenia mówi wtedy, że werdykt przyszedł po decyzji moderatora lub edycji
 postu. Reszty takiego werdyktu wtyczka nie stosuje: post zostaje widoczny, usunięty albo
 w kolejce — tak, jak zostawił go człowiek. Powtórzona dostawa tego samego werdyktu nie
 dodaje drugiego zgłoszenia, także gdy moderator zamknął już pierwsze. Gdy werdykt
 przychodzi akurat wtedy, gdy wtyczka zajmuje się tym postem w inny sposób (zadanie kończy
-jego czas oczekiwania, moderator go właśnie poprawia), webhook odpowiada `503`, a brama
+jego czas oczekiwania), webhook odpowiada `503`, a brama
 doręcza werdykt ponownie, gdy ten krok jest już zakończony — werdykt ani zgłoszenie nie
 przepadają. Tak samo, gdy zgłoszenia nie udało się zapisać — po decyzji człowieka albo
 przy werdykcie, który wtyczka właśnie zastosowała (werdykt zostaje zastosowany): webhook
@@ -329,11 +326,15 @@ czekają (też do 30 dni).
 **Cofnięcie zgody.** Ustawienie „nie” usuwa teksty z czekających zgłoszeń i wysyła do bramy
 wycofanie wszystkich przekazanych tekstów (zadanie MyBB, zwykle w kilka minut). Wtyczka ponawia
 je — także wyłączona — aż brama je potwierdzi; do tego czasu mówi o nim strona ustawień (przy
-zgodzie) i dziennik wtyczki. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
-przekazany. Gdy brama odrzuci wycofanie (np. zły klucz), administrator widzi komunikat, a
-wtyczka próbuje dalej co godzinę. Jedyny wyjątek: wycofanie, na które brama odpowiada, że nie
-zna klucza (`401`, `brak_klucza`), jest zapominane 30 dni po pierwszej takiej odpowiedzi, bo
-żaden klucz go już nie wyśle. Zgodę, która zniknęła z pominięciem strony ustawień (np.
+zgodzie) i dziennik wtyczki, a po każdej nieudanej próbie komunikat na każdej stronie panelu,
+z kodem odpowiedzi. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
+przekazany. Gdy brama odrzuci wycofanie, wtyczka próbuje dalej co godzinę. Wycofanie
+kończy się bez potwierdzenia tylko wtedy, gdy nie ma już na co czekać: gdy brama
+jeszcze po 30 dniach od pierwszej takiej odpowiedzi nie zna klucza (`401`, `brak_klucza`) albo
+gdy klucza, pod którym przekazano teksty, albo adresu bramy, pod który je wysłano, od 30 dni
+nie ma w ustawieniach. Teksty zostają wtedy
+u recenzentów do końca ich okresu przechowywania, chyba że operator usługi Minos usunie je
+ręcznie; mówi o tym komunikat w panelu, przez następne 30 dni. Zgodę, która zniknęła z pominięciem strony ustawień (np.
 przywrócona kopia bazy), wycofuje najbliższy przebieg zadania.
 
 Tekst **jednego** postu wycofuje administrator przyciskiem „Wycofaj tekst ze sprawdzania”
@@ -344,10 +345,18 @@ decyzji moderatora.
 potwierdzenie.** Klucz wycofuje tylko teksty przekazane pod nim, a unieważniony nie wycofa
 niczego — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania. Dlatego
 strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecnym nie są
-wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
-podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na poprzedni klucz;
-komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
-tekstu, kończy się razem z jego zmianą, a po usunięciu klucza — po 30 dniach.
+wycofane — chyba że brama ustawiona w ustawieniach choć raz odpowiedziała (na post,
+zgłoszenie albo wycofanie), że obecnego klucza nie zna; wtedy nowy klucz możesz wpisać od razu. Klucz
+podmieniony z pominięciem strony ustawień (np. przywrócona kopia bazy) oznacza wycofanie
+wszystkiego, co przekazano pod poprzednim, także przy włączonej zgodzie. Wycofanie czeka na
+poprzedni klucz najwyżej 30 dni; komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod
+którym nie przekazano żadnego tekstu, kończy się razem z jego zmianą albo usunięciem.
+
+**Adres bramy** można zmienić: wtyczka pamięta, pod który adres wysłała każdy tekst, i tam
+wysyła jego wycofanie, z tym samym kluczem. Gdy tamten adres nie potwierdza wycofania,
+komunikat w panelu podaje go i ostatnią odpowiedź; jeśli już nie działa, o wycofanie trzeba
+poprosić operatora usługi Minos. Wtyczka ponawia je tam przez 30 dni od zmiany adresu, a potem
+kończy bez potwierdzenia i mówi o tym.
 
 ## Powiadomienia subskrybentów
 
@@ -402,8 +411,8 @@ werdyktu nie ma:
 wtyczka wstrzymała go dlatego, że werdykt nie nadszedł w czasie oczekiwania, a werdykt
 przyjdzie później, wtyczka stosuje go tak, jakby przyszedł na czas (np. `bezpieczne`
 publikuje post) — o ile post wciąż czeka w kolejce: jeśli moderator w tym czasie go
-zatwierdził, usunął albo poprawił, decyzja człowieka jest ostateczna, a poprawka autora
-wysyła post do oceny jeszcze raz (werdykt o wcześniejszej wersji jest pomijany).
+zatwierdził albo usunął, decyzja człowieka jest ostateczna, a poprawka (autora albo
+moderatora) wysyła post do oceny jeszcze raz (werdykt o wcześniejszej wersji jest pomijany).
 **fail-open** publikuje go bez oceny — a jeśli werdykt przyjdzie później, wtyczka nadal go
 zastosuje, dopóki nikt nie ruszył postu: `zablokowane` odsyła post z powrotem do kolejki
 moderacji, `ocenzurowane` postępuje według ustawienia „Post ocenzurowany”. Jeśli w tym czasie
@@ -463,6 +472,10 @@ numer postu — nigdy treść błędu.
   nie pochodzi od bramy. Dzięki temu literówkę w sekrecie widać bez zaglądania do logów
   serwera (brama dostaje tylko odpowiedź `401`, bez powodu). Ten komunikat znika po
   pierwszym doręczeniu z poprawnym podpisem albo po zapisaniu nowego sekretu.
+  Także przy wyłączonej wtyczce, gdy jej dezaktywacja albo odinstalowanie zostało przerwane w
+  połowie (np. serwer zakończył stronę po limicie czasu): MyBB uważa ją wtedy za aktywną, ale
+  jej zadanie już nie działa. Dezaktywuj ją jeszcze raz, a jeśli ma działać dalej, potem
+  aktywuj.
 - **Narzędzia i konserwacja → Dzienniki → Minos — dziennik**: stan konfiguracji, adres
   webhooka, posty wymagające uwagi (zatrzymane w kolejce, czekające na werdykt, opublikowane
   bez oceny w trybie fail-open, opublikowane z maską bramy i rozstrzygnięte przez człowieka
@@ -475,7 +488,7 @@ numer postu — nigdy treść błędu.
 - **Zgłoszenia błędnych werdyktów** (na tej samej stronie): werdykt bramy, decyzja moderatora,
   co stało się ze zgłoszeniem i czy tekst jest u recenzentów, z przyciskiem jego wycofania.
   Komunikat na każdej stronie panelu, także przy wyłączonej wtyczce, mówi o zgłoszeniu
-  odrzuconym przez bramę, o wycofaniu zgody, które wymaga człowieka, i o kluczu, którego nie
+  odrzuconym przez bramę, o wycofaniu zgody, którego brama nie potwierdziła, i o kluczu, którego nie
   zmieniono.
 - **Werdykty z ostatnich 7 dni** (na tej samej stronie): mediana (P50) i 95. percentyl (P95)
   czasu od przyjęcia postu przez bramę (odpowiedź `202`) do doręczenia werdyktu oraz liczba
@@ -492,8 +505,8 @@ numer postu — nigdy treść błędu.
   etykiety, profil, oznaczenie wersji; bez danych autora i moderatora) jest usuwane 30 dni po
   decyzji, a tekst postu jest w nim tylko przy włączonej zgodzie i tylko do odpowiedzi bramy.
   Wycofania zgody zostają do potwierdzenia przez bramę i 30 dni po nim, a informacja, że pod
-  danym kluczem przekazano teksty (czas i skrót klucza, nigdy sam klucz ani tekst) — do
-  potwierdzonego wycofania. Tekst już przekazany do sprawdzenia przechowuje usługa Minos według
+  danym kluczem przekazano teksty (czas, adres bramy i skrót klucza, nigdy sam klucz ani tekst) — do
+  potwierdzonego albo zakończonego wycofania, także ponad 30 dni. Tekst już przekazany do sprawdzenia przechowuje usługa Minos według
   własnych zasad, nie wtyczka. Po tych 30 dniach z pracy wtyczki
   zostają w rejestrach MyBB tylko **zgłoszenia z sygnałem „wsparcie”** w panelu moderatora
   (Zgłoszona zawartość): numer postu, jego wątku i forum, chwila i komentarz wtyczki
@@ -512,13 +525,13 @@ numer postu — nigdy treść błędu.
   wątku>” (a w odpowiedzi na konkretny post: „RE: <temat tego postu>”) nie mówi nic nowego;
   tytuł nowego wątku — zawsze. Czy temat odpowiedzi idzie do oceny, wtyczka ustala przy
   pierwszej wysyłce; późniejsza zmiana tytułu wątku tego nie zmienia, a poprawka tematu
-  przez autora wysyła odpowiedź jeszcze raz.
+  wysyła odpowiedź jeszcze raz.
 - Ankieta jest oceniana razem z pierwszym postem wątku tylko wtedy, gdy powstała, kiedy wątek
   czekał na werdykt albo stał w kolejce bez oceny (np. z pustą treścią). MyBB pozwala dodać ankietę do wątku z kolejki moderacji tylko
   moderatorom (formularz ankiety odmawia autorowi), więc autor dodaje ją zwykle po publikacji
   wątku — takiej ankiety wtyczka nie ocenia, tak jak poprawek opublikowanych postów. Ankietę
-  zmieniają w MyBB tylko moderatorzy: zmiana ankiety wątku czekającego na werdykt, jak
-  poprawka moderatora, zostawia wątek ludziom.
+  zmieniają w MyBB tylko moderatorzy: wątek czekający na werdykt jest po takiej zmianie
+  oceniany jeszcze raz, jak po każdej poprawce.
 - Edycje opublikowanych postów nie są ponownie oceniane (poza zakresem tej wersji).
 - Powiadomienia subskrybentów o poście zatwierdzonym przez moderatora z kolejki MyBB
   wysyła MyBB — czyli żadne (tak działa MyBB przy każdej ręcznej moderacji); wtyczka wysyła
@@ -573,7 +586,9 @@ w instrukcji instalacji.
 (jeśli zgoda była włączona) i poczekaj, aż przy tym ustawieniu zniknie informacja o czekającym
 wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko, także przy wyłączonej zgodzie (gdy
 ustawiony jest klucz): wysyła jedno zapytanie, zanim
-cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund**. Nie blokuje to
+cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund** (jeśli zmieniano adres bramy —
+po jednym zapytaniu pod obecny adres i pod każdy inny, do którego wysłano teksty; razem
+najwyżej trzy). Nie blokuje to
 odinstalowania — jeśli brama nie potwierdzi, mówi o tym komunikat MyBB o odinstalowaniu, a
 przekazane teksty zostają u recenzentów do końca ich okresu przechowywania. Wtyczka już
 wycofania nie ponowi (chyba że zostawisz tabele i zainstalujesz ją ponownie z tym samym
@@ -581,7 +596,7 @@ kluczem): poproś operatora usługi Minos o wycofanie zgłoszeń klucza, zanim k
 unieważniony.
 
 **Dezaktywacja** wyłącza zadanie, więc jeśli zgoda jest włączona albo jakiś tekst przekazano,
-wtyczka wycofuje przy niej wszystko tak samo: jedno zapytanie, najwyżej 10 sekund. Wycofanie,
+wtyczka wycofuje przy niej wszystko tak samo i z tym samym limitem czasu. Wycofanie,
 którego brama nie potwierdzi, zostaje zapisane do ponownej aktywacji, a komunikat MyBB
 o dezaktywacji mówi, co zrobić.
 

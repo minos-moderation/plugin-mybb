@@ -58,7 +58,7 @@ final class ReportSenderTest extends ReportTestCase
         $sent = $this->sentReports()[0];
         self::assertSame([true, "Tekst „za zgodą”:\nzażółć gęślą jaźń."], [$sent['zgoda'], $sent['tekst']]);
         self::assertStringNotContainsString('zażółć', $this->stored());
-        self::assertSame([self::fingerprint() => TIME_NOW], $this->forum->platform()->relayed());
+        self::assertSame([self::relayedAt(TIME_NOW)], array_values($this->forum->platform()->relayed()));
         self::assertStringNotContainsString(Forum::KEY, $this->stored());
     }
 
@@ -416,7 +416,7 @@ final class ReportSenderTest extends ReportTestCase
         $this->runTask(TIME_NOW + 300);
         self::assertSame([$key, 'Drugi, z tekstem.'], [$this->gateway->requests[1]['key'], $this->sentReports()[1]['tekst']],
             'the next run sends it');
-        self::assertSame([hash('sha256', $key)], array_keys($this->forum->platform()->relayed()));
+        self::assertSame([hash('sha256', $key)], array_column($this->forum->platform()->relayed(), 'key_fp'));
     }
 
     /** @return array<string,array{0:array<string,string>,1:array<string,string>,2:string}> */
@@ -470,7 +470,7 @@ final class ReportSenderTest extends ReportTestCase
         $this->reported('Tekst bez odpowiedzi.');
         $this->gateway->reports = [ReportTransport::silence()];
         $this->runTask();
-        self::assertSame([self::fingerprint()], array_keys($this->forum->platform()->relayed()));
+        self::assertSame([self::fingerprint()], array_column($this->forum->platform()->relayed(), 'key_fp'));
         self::assertGreaterThan(0, (int)$this->reports()[0]['text_at'], 'and one person may ask for it');
         self::assertTrue(ReportSender::keyIsLocked($this->forum->platform(), self::fingerprint()));
 
@@ -513,7 +513,7 @@ final class ReportSenderTest extends ReportTestCase
         $this->reported('Dwa.');
         $this->runTask(TIME_NOW + 300);
         self::assertSame(1, (int)$this->forum->pdo->query('SELECT COUNT(*) FROM mybb_minos_relayed')->fetchColumn());
-        self::assertSame([self::fingerprint() => TIME_NOW + 300], $this->forum->platform()->relayed());
+        self::assertSame([self::relayedAt(TIME_NOW + 300)], array_values($this->forum->platform()->relayed()));
     }
 
     /** The consent's row on the settings page, as the hook leaves it. */

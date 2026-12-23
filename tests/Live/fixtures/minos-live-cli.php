@@ -114,9 +114,9 @@ function minos_live_run(array $request)
             // claim of a waiting row wins, the second finds nothing to change.
             $platform = \Minos\MyBB\Plugin::instance()->platform;
             $row = $platform->pending((int)$request['pid']);
-            $first = $platform->claimPending((int)$request['pid'], TIME_NOW, \Minos\MyBB\Status::OPEN, false, (int)$row['rev']);
+            $first = $platform->claimPending((int)$request['pid'], \Minos\MyBB\Status::OPEN, false, (int)$row['rev']);
             $affectedFirst = $db->affected_rows();
-            $second = $platform->claimPending((int)$request['pid'], TIME_NOW, \Minos\MyBB\Status::OPEN, false, (int)$row['rev']);
+            $second = $platform->claimPending((int)$request['pid'], \Minos\MyBB\Status::OPEN, false, (int)$row['rev']);
             $affectedSecond = $db->affected_rows();
             // Back to where it was, so the scenario can go on.
             $db->update_query('minos_pending', ['status' => $db->escape_string((string)$row['status'])], "pid='" . (int)$request['pid'] . "'");

@@ -21,7 +21,7 @@ namespace Minos\MyBB;
  *   how many since the last one that passed, when, and what the reason points at — the
  *   secret, the server's clock, or a header that is not the gateway's — so a wrong secret
  *   shows without reading any server log. A verified delivery or a newly saved secret
- *   clears it.
+ *   clears it. Whatever the switch, a deactivation that did not finish ({@see leavingNotices}).
  * - A page under Tools & Maintenance → Logs → "Minos — dziennik": the configuration's
  *   state, the verdicts of the last 7 days ({@see verdictFigures}: the median and the 95th
  *   percentile of the time from the gateway's `202` to the verdict, and how many of each
@@ -32,7 +32,7 @@ namespace Minos\MyBB;
  *
  * And what the shared rules R1–R7 ask an administrator to know: beside the consent setting,
  * what waits to be sent and a text the review did not take; on every ACP page — also while the
- * plugin is switched off — a report the gateway refused, a withdrawal that needs a person, and
+ * plugin is switched off — a report the gateway refused, a withdrawal it did not confirm, and
  * a key that was not replaced because texts that left under it are not withdrawn; on the
  * plugin's page, the reports, each with a button that withdraws its text from the review.
  *
@@ -207,9 +207,26 @@ final class Admin
     {
         $now = $now ?? time();
         $settings = new Settings($this->platform->settings());
-        $notices = array_merge($settings->enabled() ? $this->moderationNotices($settings, $now) : [],
+        $notices = array_merge(array_map([self::class, 'e'], $this->leavingNotices()),
+            $settings->enabled() ? $this->moderationNotices($settings, $now) : [],
             array_map([self::class, 'e'], $this->reportNotices($settings, $now)));
         return $notices === [] ? null : implode('<br />', $notices);
+    }
+
+    /**
+     * The notice about a deactivation, or an uninstall, that did not finish: its request died
+     * between the first step of {@see Installer::deactivate} and MyBB's own record of it, so MyBB
+     * goes on calling the plugin while its task is off and {@see Installer::LEAVING} holds back
+     * every run. Nothing but a person ends that. Another administrator's page may show it for the
+     * seconds a deactivation takes.
+     *
+     * @return array<int,string> Texts, not escaped.
+     */
+    private function leavingNotices(): array
+    {
+        $since = $this->platform->state(Installer::LEAVING);
+        return $since === null || !$this->platform->isPluginActive() ? []
+            : [$this->platform->lang('minos_notice_leaving', date('Y-m-d H:i', (int)$since))];
     }
 
     /**
@@ -260,7 +277,7 @@ final class Admin
     private function reportNotices(Settings $settings, int $now): array
     {
         if (!$this->platform->reportTablesExist()) {
-            return [];
+            return [$this->platform->lang('minos_notice_not_activated')];
         }
         $notices = [];
         $current = $settings->keyFingerprint();
@@ -281,9 +298,22 @@ final class Admin
                 $notices['hopeless'] = $this->platform->lang('minos_notice_withdraw_unknown_key');
             } elseif ($row['key_fp'] !== $current) {
                 $notices['key'] = $this->platform->lang('minos_notice_withdraw_other_key');
+            } elseif ((string)$row['error_code'] !== '' && !in_array($row['gateway'], ['', (string)$settings->gatewayUrl()], true)) {
+                $notices['gateway ' . $row['gateway']] = $this->platform->lang('minos_notice_withdraw_other_gateway',
+                    (string)$row['gateway'], (string)$row['error_code']);
             } elseif ($status >= 300 && $status < 500 && $status !== 408 && $status !== 429) {
                 $notices['refused'] = $this->platform->lang('minos_notice_withdraw_refused', (string)$row['error_code']);
+            } elseif ((string)$row['error_code'] !== '' || ((int)$row['attempts'] > 0 && $status !== 200)) {
+                // Sent again by itself, but a text may still be at the review (shared rule R6).
+                $notices['waiting'] = $this->platform->lang('minos_notice_withdraw_waiting',
+                    (string)$row['error_code'] !== '' ? (string)$row['error_code'] : 'error');
             }
+        }
+        $ended = $this->platform->state(ReportSender::WITHDRAW_ENDED);
+        if (is_array($ended) && (int)($ended['at'] ?? 0) > $now - Task::LOG_RETENTION_S) {
+            $reason = in_array($ended['kod'] ?? null, ReportSender::ENDS, true) ? (string)$ended['kod'] : ReportSender::UNKNOWN_KEY;
+            $notices['ended'] = $this->platform->lang('minos_notice_withdraw_ended', date('Y-m-d H:i', (int)$ended['at']),
+                $reason, $this->platform->lang('minos_withdraw_ended_' . $reason));
         }
         return array_values($notices);
     }

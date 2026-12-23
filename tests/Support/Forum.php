@@ -58,7 +58,7 @@ final class Forum
     public $transport;
 
     /** @var int The plugin's clock: it stands still, and a test moves it. */
-    public $clock = 0;
+    public $clock = TIME_NOW;
 
     /**
      * @param string|null $file An SQLite file (shared with another process), or null for memory.

@@ -11,7 +11,8 @@ use Minos\Client\WebhookPayload;
  * when it said nothing — to the post, and records the outcome in its row.
  *
  * The caller has claimed the row ({@see Platform::claimPending}), so each post is applied
- * once (and, for a verdict, only at the revision it is about). Before touching the post it
+ * once (and, for a verdict, only at the revision it is about), and its outcome is recorded only
+ * while the claim is held ({@see Platform::finishClaim}). Before touching the post it
  * is read again: a post that is gone, or that a moderator already dealt with, is left alone —
  * a human decision beats the plugin's.
  *
@@ -88,6 +89,7 @@ final class Applier
      * @param Settings                                                                           $settings The settings.
      * @param int                                                                                $now      Unix seconds.
      * @return string The row's new status.
+     * @throws ClaimLost When the row is not this step's any more: nothing is recorded.
      * @throws SignalError When the outcome is recorded but its `wsparcie` report could not
      *     be written ({@see signalSupport}).
      */
@@ -111,7 +113,7 @@ final class Applier
             return $this->failure($row, 'nieocenione', $settings, $now, $record);
         }
 
-        $post = $this->platform->post((int)$row['pid']);
+        $post = $this->claimedPost((int)$row['pid']);
         $status = self::untouchable($post, 0);
         if ($status === null) {
             $sent = $this->sentText($row, $post);
@@ -148,7 +150,7 @@ final class Applier
                 }
             }
         }
-        $this->platform->updatePending((int)$row['pid'],
+        $this->finish((int)$row['pid'],
             $record + self::maskKept($status, $payload) + ['status' => $status, 'decided_at' => $now]);
         return $status;
     }
@@ -163,10 +165,11 @@ final class Applier
      * @param int                      $now      Unix seconds.
      * @param array<string,int|string> $record   More columns to record.
      * @return string The row's new status.
+     * @throws ClaimLost As {@see verdict}.
      */
     public function failure(array $row, string $reason, Settings $settings, int $now, array $record = []): string
     {
-        $post = $this->platform->post((int)$row['pid']);
+        $post = $this->claimedPost((int)$row['pid']);
         $status = self::untouchable($post, 0);
         $auto = 0;
         if ($status === null) {
@@ -178,7 +181,7 @@ final class Applier
                 $status = Status::HELD;
             }
         }
-        $this->platform->updatePending((int)$row['pid'],
+        $this->finish((int)$row['pid'],
             ['verdict' => $reason, 'auto_published' => $auto] + $record + ['status' => $status, 'decided_at' => $now]);
         return $status;
     }
@@ -200,6 +203,7 @@ final class Applier
      * @param Settings                                                                           $settings The settings.
      * @param int                                                                                $now      Unix seconds.
      * @return string The row's new status.
+     * @throws ClaimLost As {@see verdict}.
      * @throws SignalError As {@see verdict}.
      */
     public function late(array $row, array $payload, Settings $settings, int $now): string
@@ -229,20 +233,20 @@ final class Applier
         $qualification = $payload['status'] === WebhookPayload::ASSESSED ? $payload['kwalifikacja'] : null;
         // Every outcome below records the revision's signal in the same write as its status.
         $answered = self::answered($payload, $now) + self::signalMark($row, $payload);
-        $post = $this->platform->post($pid);
+        $post = $this->claimedPost($pid);
         $status = self::untouchable($post, 1);
         if ($status !== null) {
-            $this->platform->updatePending($pid, ['status' => $status, 'auto_published' => 0] + $answered);
+            $this->finish($pid, ['status' => $status, 'auto_published' => 0] + $answered);
             return $status;
         }
         $sent = $this->sentText($row, $post);
         if ($sent === null) {
             // Not the text that was assessed: nothing is applied, and no later verdict will be.
-            $this->platform->updatePending($pid, ['status' => Status::PUBLISHED, 'auto_published' => 0] + $answered);
+            $this->finish($pid, ['status' => Status::PUBLISHED, 'auto_published' => 0] + $answered);
             return Status::PUBLISHED;
         }
         if ($qualification === null || ($qualification === 'bezpieczne' && (int)$row['truncated'] === 1)) {
-            $this->platform->updatePending($pid, ['status' => Status::PUBLISHED] + $answered);
+            $this->finish($pid, ['status' => Status::PUBLISHED] + $answered);
             return Status::PUBLISHED;
         }
 
@@ -259,8 +263,36 @@ final class Applier
             $this->platform->unapprove($post);
             $status = Status::HELD;
         }
-        $this->platform->updatePending($pid, $record + self::maskKept($status, $payload) + ['status' => $status]);
+        $this->finish($pid, $record + self::maskKept($status, $payload) + ['status' => $status]);
         return $status;
+    }
+
+    /**
+     * The post of a claimed row, read right before it is acted on.
+     *
+     * @return array<string,mixed>|null As {@see Platform::post}.
+     * @throws ClaimLost When the row is not this step's any more: the post is another one's too.
+     */
+    private function claimedPost(int $pid): ?array
+    {
+        $post = $this->platform->post($pid);
+        if (!$this->platform->holdsClaim($pid)) {
+            throw new ClaimLost('the claim was given back');
+        }
+        return $post;
+    }
+
+    /**
+     * Records a claimed row's outcome.
+     *
+     * @param array<string,int|string> $fields Columns, `status` among them.
+     * @throws ClaimLost When the row is not this step's any more: nothing is written.
+     */
+    private function finish(int $pid, array $fields): void
+    {
+        if (!$this->platform->finishClaim($pid, $fields)) {
+            throw new ClaimLost('the claim was given back');
+        }
     }
 
     /**
@@ -358,8 +390,8 @@ final class Applier
 
     /**
      * Whether a person decided about a post before this verdict could act on it — what the
-     * report of {@see supportAfterDecision} notes. Yes for an older revision (its author
-     * edited the post since), a post a moderator edited (`superseded`), deleted or whose
+     * report of {@see supportAfterDecision} notes. Yes for an older revision (somebody
+     * edited the post since), a post a moderator approved or deleted (`superseded`), or whose
      * visibility differs from what the row's outcome left. No when the plugin's own
      * outcome still stands: the verdict was applied, and only its report failed and was
      * given back ({@see signalSupport}), or the row was left to a human (`apply_error`).
@@ -417,11 +449,11 @@ final class Applier
             if ($this->platform->countFailure($pid) < self::MAX_FAILURES) {
                 return;
             }
-            if ($this->platform->claimPending($pid, $now) || $this->platform->claimTimedOut($pid, $now)) {
-                $this->platform->updatePending($pid,
+            if ($this->platform->claimPending($pid) || $this->platform->claimTimedOut($pid)) {
+                $this->platform->finishClaim($pid,
                     ['status' => Status::HELD, 'verdict' => Status::REASON_APPLY_ERROR, 'decided_at' => $now]);
-            } elseif ($this->platform->claimPending($pid, $now, [Status::PUBLISHED], true)) {
-                $this->platform->updatePending($pid, ['status' => Status::PUBLISHED, 'auto_published' => 0,
+            } elseif ($this->platform->claimPending($pid, [Status::PUBLISHED], true)) {
+                $this->platform->finishClaim($pid, ['status' => Status::PUBLISHED, 'auto_published' => 0,
                     'verdict' => Status::REASON_APPLY_ERROR, 'decided_at' => $now]);
             }
         } catch (\Throwable $e) {

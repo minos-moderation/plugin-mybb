@@ -125,7 +125,8 @@ final class TaskTest extends PluginTestCase
         $platform->updatePending($due, ['retry_at' => TIME_NOW - 1]);
         $platform->updatePending($neverAccepted, ['submitted_at' => TIME_NOW - 21 * 60]);
         $this->age($accepted, 21 * 60);
-        self::assertTrue($platform->claimPending($claimed, TIME_NOW - 6 * 60));
+        self::assertTrue($platform->claimPending($claimed));
+        $this->forum->clock += 6 * 60;
         $this->forum->set(['minos_enabled' => '0']);
         $this->forum->plugin(new RecordingTransport());
         $logged = $this->logEntries();
@@ -345,8 +346,10 @@ final class TaskTest extends PluginTestCase
         $stale = $this->heldReply();
         $fresh = $this->heldReply();
         $platform = $this->forum->platform();
-        self::assertTrue($platform->claimPending($stale, TIME_NOW - 6 * 60));
-        self::assertTrue($platform->claimPending($fresh, TIME_NOW - 60));
+        self::assertTrue($platform->claimPending($stale));
+        $this->forum->clock += 5 * 60;
+        self::assertTrue($platform->claimPending($fresh));
+        $this->forum->clock += 60;
 
         task_minos(['tid' => 1]);
 

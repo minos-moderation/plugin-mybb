@@ -547,8 +547,9 @@ final class ReceiverTest extends PluginTestCase
     }
 
     /**
-     * A moderator who approved, deleted or edited the held post decided: the late verdict
-     * changes nothing — neither the post nor its row.
+     * A moderator who approved or deleted the held post decided: the late verdict changes
+     * nothing — neither the post nor its row. One who edited it started a new revision, which
+     * the late verdict is not about.
      */
     public function testALateVerdictAfterATimeoutLeavesAPostAModeratorActedOn(): void
     {
@@ -560,7 +561,7 @@ final class ReceiverTest extends PluginTestCase
         $this->forum->db->delete_query('posts', "pid='" . $gone . "'");
         $edited = $this->timedOut('Poprawiony przez moderatora.');
         $GLOBALS['minos_test']['moderators'] = [self::UID];
-        $this->forum->edit($edited, 'Poprawiony przez moderatora.');
+        $this->forum->edit($edited, 'Poprawiony przez moderatora, inną treścią.');
         $GLOBALS['minos_test']['moderators'] = [];
         $GLOBALS['minos_test']['moderation'] = [];
 
@@ -570,10 +571,8 @@ final class ReceiverTest extends PluginTestCase
                 [$this->forum->row($pid)['status'], $this->forum->row($pid)['verdict'], $this->forum->row($pid)['answer']],
                 "post {$pid}: its row stays as the failure mode left it");
         }
-        self::assertSame([Status::SUPERSEDED, Status::REASON_EDITED], [$this->forum->row($edited)['status'],
-            $this->forum->row($edited)['verdict']], 'a moderator\'s edit decided the post');
         self::assertSame(200, $this->forum->deliver(self::payload($edited)));
-        self::assertSame([0, Status::SUPERSEDED], [(int)$this->forum->post($edited)['visible'], $this->forum->row($edited)['status']]);
+        self::assertSame([0, Status::RETRY], [(int)$this->forum->post($edited)['visible'], $this->forum->row($edited)['status']]);
         self::assertSame([1, -1], [(int)$this->forum->post($approved)['visible'], (int)$this->forum->post($deleted)['visible']]);
         self::assertSame([], self::moderation());
     }
