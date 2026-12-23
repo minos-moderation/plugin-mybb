@@ -48,6 +48,7 @@ final class InstallerTest extends TestCase
             'minos_webhook_secret' => '', 'minos_profile' => 'forum_adult', 'minos_failure_mode' => 'fail-closed',
             'minos_timeout' => '20', 'minos_censored' => 'publish', 'minos_blocked' => 'queue',
             'minos_notify_subscribers' => '1', 'minos_forums' => '-1', 'minos_skip_moderators' => '1',
+            'minos_report_consent' => '0',
         ], $this->settings('value'));
         foreach ($this->settings('title') as $name => $title) {
             self::assertNotSame('', $title, $name);
@@ -201,7 +202,7 @@ final class InstallerTest extends TestCase
         $this->forum->endPause();
         $this->forum->write(false, 'Post przy wyczerpanym limicie.');
         minos_deactivate();
-        foreach ([Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN] as $key) {
+        foreach ([Installer::LEAVING, Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN] as $key) {
             self::assertArrayHasKey(Platform::STATE_PREFIX . $key, $this->forum->cache->stored(), "{$key} was kept before");
         }
 

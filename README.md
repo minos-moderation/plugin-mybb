@@ -27,7 +27,8 @@ Minos.
 4. Co 5 minut zadanie MyBB „Minos — moderacja postów” ponawia wysyłkę postów, których
    brama chwilowo nie przyjęła, wysyła poprawione przez autorów posty czekające na werdykt
    i stosuje tryb awaryjny do postów, dla których werdykt nie nadszedł w czasie
-   oczekiwania.
+   oczekiwania. Wysyła też zgłoszenia błędnych werdyktów i wycofania zgody na
+   przekazywanie tekstów (niżej, „Zgłaszanie błędnych werdyktów”).
 
 ## Wymagania
 
@@ -68,8 +69,8 @@ Minos.
    | `inc/languages/english/minos.lang.php` | te same teksty po polsku — MyBB sięga po ten plik, gdy pakiet językowy forum nie ma własnego |
 
 3. W panelu administratora: **Konfiguracja → Wtyczki → „Minos — moderacja postów” →
-   Zainstaluj i aktywuj**. Instalacja tworzy grupę ustawień, dwie tabele
-   (`<prefiks>minos_pending`, `<prefiks>minos_log`) i zadanie.
+   Zainstaluj i aktywuj**. Instalacja tworzy grupę ustawień, pięć tabel
+   (`<prefiks>minos_pending`, `_log`, `_reports`, `_withdrawals` i `_relayed`) i zadanie.
 4. **Konfiguracja → Ustawienia → Minos — moderacja postów**: wpisz klucz API i sekret
    webhooka, wybierz profil oceny i tryb awaryjny, a na końcu ustaw **Włączona = tak**.
    Świeża instalacja startuje wyłączona.
@@ -83,17 +84,19 @@ Minos.
    z sygnałem „wsparcie” ma własną listę na tej stronie i zgłoszenie w panelu moderatora).
 
 **Aktualizacja do nowej wersji**: dezaktywuj wtyczkę, podmień pliki i aktywuj ją ponownie.
-Aktywacja dodaje do tabel wtyczki kolumny, których wymaga nowa wersja (dane zostają); bez
-niej nowa wersja nie zapisze postów do tabeli. Posty, które czekały na werdykt w czasie
-dezaktywacji, wtyczka wysyła ponownie przy pierwszym przebiegu zadania.
+Aktywacja dodaje tabele i kolumny, których wymaga nowa wersja (dane zostają); bez
+niej nowa wersja nie zapisze postów do tabeli i nie zgłasza błędnych werdyktów. Posty, które czekały na werdykt w czasie
+dezaktywacji, wtyczka wysyła ponownie przy pierwszym przebiegu zadania. Aktualizacja nigdy
+nie włącza zgody na przekazywanie tekstów postów; jeśli ta zgoda jest włączona, dezaktywacja
+wycofuje teksty przekazane dotąd (niżej, „Zgłaszanie błędnych werdyktów”).
 
 ## Ustawienia
 
 | Ustawienie | Znaczenie | Domyślnie |
 |---|---|---|
-| Włączona | Wyłączona wtyczka nic nie robi: nie zatrzymuje nowych postów, nie stosuje werdyktów ani trybu awaryjnego. Posty już zatrzymane zostają w kolejce moderacji dla ludzi, a werdykty doręczone w tym czasie przepadają. | nie |
+| Włączona | Wyłączona wtyczka nic nie robi: nie zatrzymuje nowych postów, nie stosuje werdyktów ani trybu awaryjnego. Posty już zatrzymane zostają w kolejce moderacji dla ludzi, a werdykty doręczone w tym czasie przepadają. Wyjątek: wycofanie zgody na przekazywanie tekstów postów wtyczka kończy także wyłączona. | nie |
 | Adres bramy | Adres bramy Wergiliusza. Musi zaczynać się od `https://` (`http://` tylko dla atrapy bramy na tym samym komputerze). | `https://gateway.wergiliusz.app` |
-| Klucz API | Klucz B2B `wgb2b_…`. Po zapisaniu panel pokazuje tylko jego początek. Puste pole przy zapisie zostawia zapisany klucz; pole „Usuń zapisaną wartość” go kasuje. | — |
+| Klucz API | Klucz B2B `wgb2b_…`. Po zapisaniu panel pokazuje tylko jego początek. Puste pole przy zapisie zostawia zapisany klucz; pole „Usuń zapisaną wartość” go kasuje. Klucza, pod którym przekazano teksty postów do sprawdzenia przez człowieka, nie da się zmienić ani usunąć przed ich wycofaniem (niżej, „Zgłaszanie błędnych werdyktów”). | — |
 | Sekret webhooka | Sekret do sprawdzania podpisu werdyktów: 16–256 widocznych znaków ASCII, bez spacji (sekret w innej postaci wtyczka traktuje jak brak sekretu: webhook odpowiada `401`, a komunikat w panelu mówi o złym formacie). Zapisywany i pokazywany jak klucz. | — |
 | Profil oceny | `forum_adult` (forum dla dorosłych) albo `forum_teen` (forum dla dzieci i młodzieży). Musi być na liście profili klucza. | `forum_adult` |
 | Tryb awaryjny | Co zrobić z postem bez werdyktu: **zostawić w kolejce moderacji** (fail-closed) albo **opublikować bez oceny** (fail-open). | fail-closed |
@@ -103,6 +106,7 @@ dezaktywacji, wtyczka wysyła ponownie przy pierwszym przebiegu zadania.
 | Fora | Fora, w których wtyczka moderuje nowe posty. | wszystkie |
 | Pomijaj moderatorów | Posty moderatorów, supermoderatorów i administratorów trafiają na forum bez oceny. | tak |
 | Powiadamiaj subskrybentów o postach opublikowanych przez wtyczkę | Subskrybenci wątku i działu dostają o poście opublikowanym przez wtyczkę to samo powiadomienie (e-mail albo prywatną wiadomość), które MyBB wysyła o poście widocznym od razu — opis niżej. Wyłącz, jeśli inna wtyczka już je wysyła. | tak |
+| Przekazuj tekst postu do sprawdzenia przez człowieka | Zgoda na wysyłanie **tekstu postu** razem ze zgłoszeniem błędnego werdyktu — niżej, „Zgłaszanie błędnych werdyktów”. Włącza ją wyłącznie człowiek, nigdy instalacja ani aktualizacja. Ustawienie „nie” cofa zgodę. | **nie** |
 
 Gdy wtyczka jest włączona, ale czegoś brakuje (klucza, sekretu, poprawnego adresu bramy,
 znanego profilu), nie wysyła postów do oceny: każdy nowy post od razu dostaje tryb
@@ -161,6 +165,9 @@ Wysyłane jest tylko:
 
 **Nigdy** nie są wysyłane: adres e-mail, adres IP, nazwa ani numer użytkownika, załączniki
 ani dalsza część postu ponad 3000 znaków.
+
+Osobno, dopiero po decyzji moderatora, wysyłane są zgłoszenia błędnych werdyktów: etykiety
+i numer postu, a jego tekst tylko za zgodą — patrz „Zgłaszanie błędnych werdyktów”.
 
 ## Werdykty
 
@@ -272,6 +279,75 @@ doręcza werdykt ponownie, gdy ten krok jest już zakończony — werdykt ani zg
 przepadają. Tak samo, gdy zgłoszenia nie udało się zapisać — po decyzji człowieka albo
 przy werdykcie, który wtyczka właśnie zastosowała (werdykt zostaje zastosowany): webhook
 odpowiada `500`, a ponowiona dostawa dodaje zgłoszenie, raz.
+
+## Zgłaszanie błędnych werdyktów
+
+Gdy moderator zdecyduje inaczej niż brama, wtyczka zgłasza jej to jako błędny werdykt. Brama
+liczy takie zgłoszenia, żeby mierzyć, jak często się myli.
+
+**Co jest zgłaszane.** Dwie decyzje moderatora działu, w którym jest post:
+
+- **zatwierdzenie albo przywrócenie** postu, który brama zablokowała (`zablokowane` →
+  `bezpieczne`);
+- **ukrycie** postu, który brama przepuściła — cofnięcie zatwierdzenia, miękkie usunięcie albo
+  usunięcie na stałe (`bezpieczne` lub `ocenzurowane` → `zablokowane`).
+
+Liczy się każde miejsce, w którym moderator to robi: kolejka moderacji w panelu moderatora
+i w panelu administratora, narzędzia moderacji w wątku i dziale, strona edycji postu. Jedna
+decyzja to jedno zgłoszenie: dalsza droga tego samego postu (z usuniętych miękko do usuniętych
+na stałe) niczego nie dodaje, a odwrócenie decyzji i ponowne jej podjęcie to nowa decyzja.
+
+**Nie są zgłaszane:** posty bez werdyktu („nieocenione”, po czasie oczekiwania), działania
+samej wtyczki i zadań MyBB, decyzje osób, które nie moderują działu, decyzje autora o własnym
+poście, posty usuwane razem z kontem autora („Purge Spammer”, usunięcie użytkownika,
+czyszczenie postów zbanowanego) albo z działem, ukrycie całego wątku, w którym są też inne
+widoczne posty (to decyzja o wątku), zatwierdzenie postu „ocenzurowane” z kolejki, ukrycie
+postu dłuższego niż 3000 znaków (brama oceniła tylko początek) ani nic, gdy wtyczka jest
+wyłączona. Czego wtyczka nie potrafi rozróżnić — w „Ograniczeniach”.
+
+**Co opuszcza forum bez zgody:** identyfikator postu (`mybb:<numer>`), oznaczenie wersji
+werdyktu, etykieta bramy (kwalifikacja i kategoria), etykieta wynikająca z decyzji moderatora
+i profil oceny. Żadnego tekstu, żadnych danych autora ani moderatora.
+
+**Co dochodzi za zgodą** („Przekazuj tekst postu do sprawdzenia przez człowieka”, domyślnie
+**nie**): tekst postu dokładnie taki, jaki został oceniony (najwyżej 3000 znaków, razem
+z tytułem nowego wątku i ankietą). Trafia do bramy, a ona przekazuje go do sprawdzenia przez
+człowieka po stronie usługi Minos i sama go nie zachowuje. Tekst może zawierać dane osobowe,
+które ktoś w nim wpisał. Tekst postu zmienionego po ocenie nie jest wysyłany (zgłoszenie
+idzie bez niego). Zgoda jest sprawdzana w chwili decyzji i jeszcze raz w chwili **wysłania**.
+Zanim ją włączysz, uzupełnij informację o prywatności forum.
+
+**Wysyłka i ponawianie.** Zgłoszenia wysyła zadanie MyBB (co 5 minut), nigdy żądanie
+moderatora. Odpowiedź `200` kończy sprawę; jeśli brama poda przy tym, że tekst nie został
+przyjęty do sprawdzenia (`odrzucone`), dziennik wtyczki i strona ustawień mówią, że tekst
+przepadł. Po odpowiedzi `429`, `408`, `5xx` albo jej braku to samo zgłoszenie jest ponawiane po
+czasie podanym przez bramę, a bez niego po 1, 2, 4… minutach, najwyżej po godzinie — do 30 dni
+od decyzji, potem jest usuwane. Każda inna odmowa to błąd konfiguracji: zgłoszenie nie jest
+ponawiane, a administrator widzi komunikat z kodem. Przy wyłączonej wtyczce zgłoszenia
+czekają (też do 30 dni).
+
+**Cofnięcie zgody.** Ustawienie „nie” usuwa teksty z czekających zgłoszeń i wysyła do bramy
+wycofanie wszystkich przekazanych tekstów (zadanie MyBB, zwykle w kilka minut). Wtyczka ponawia
+je — także wyłączona — aż brama je potwierdzi; do tego czasu mówi o nim strona ustawień (przy
+zgodzie) i dziennik wtyczki. Tekst, na który brama nie odpowiedziała, wtyczka traktuje jak
+przekazany. Gdy brama odrzuci wycofanie (np. zły klucz), administrator widzi komunikat, a
+wtyczka próbuje dalej co godzinę. Jedyny wyjątek: wycofanie, na które brama odpowiada, że nie
+zna klucza (`401`, `brak_klucza`), jest zapominane 30 dni po pierwszej takiej odpowiedzi, bo
+żaden klucz go już nie wyśle. Zgodę, która zniknęła z pominięciem strony ustawień (np.
+przywrócona kopia bazy), wycofuje najbliższy przebieg zadania.
+
+Tekst **jednego** postu wycofuje administrator przyciskiem „Wycofaj tekst ze sprawdzania”
+w dzienniku wtyczki (Minos — dziennik, „Zgłoszenia błędnych werdyktów”) — do 30 dni od
+decyzji moderatora.
+
+**Zanim klucz zostanie zmieniony albo unieważniony, wycofaj zgodę i poczekaj na
+potwierdzenie.** Klucz wycofuje tylko teksty przekazane pod nim, a unieważniony nie wycofa
+niczego — teksty zostają wtedy u recenzentów do końca ich okresu przechowywania. Dlatego
+strona ustawień nie przyjmie nowego klucza, dopóki teksty przekazane pod obecnym nie są
+wycofane (chyba że brama sama odpowiedziała na wycofanie, że obecnego klucza nie zna). Klucz
+podmieniony z pominięciem strony ustawień zostawia wycofanie czekające na poprzedni klucz;
+komunikat w panelu mówi, co zrobić. Wycofanie klucza, pod którym nie przekazano żadnego
+tekstu, kończy się razem z jego zmianą, a po usunięciu klucza — po 30 dniach.
 
 ## Powiadomienia subskrybentów
 
@@ -396,6 +472,11 @@ numer postu — nigdy treść błędu.
   zdarzeń. Każda z tych tabel pokazuje 50 najnowszych wierszy, więc inne posty nie
   wypierają z listy postów z sygnałem wsparcia. Dziennik zawiera wyłącznie kody
   i numery postów — nigdy treść, klucz ani sekret. Wpisy starsze niż 30 dni są usuwane.
+- **Zgłoszenia błędnych werdyktów** (na tej samej stronie): werdykt bramy, decyzja moderatora,
+  co stało się ze zgłoszeniem i czy tekst jest u recenzentów, z przyciskiem jego wycofania.
+  Komunikat na każdej stronie panelu, także przy wyłączonej wtyczce, mówi o zgłoszeniu
+  odrzuconym przez bramę, o wycofaniu zgody, które wymaga człowieka, i o kluczu, którego nie
+  zmieniono.
 - **Werdykty z ostatnich 7 dni** (na tej samej stronie): mediana (P50) i 95. percentyl (P95)
   czasu od przyjęcia postu przez bramę (odpowiedź `202`) do doręczenia werdyktu oraz liczba
   werdyktów `bezpieczne`, `ocenzurowane`, `zablokowane` i `nieocenione` — takich, jakie
@@ -407,7 +488,13 @@ numer postu — nigdy treść błędu.
   kategoriami, oryginałem opublikowanego postu ocenzurowanego i zamaskowaną wersją postu
   ocenzurowanego, który został w kolejce — jest usuwany 30 dni po rozstrzygnięciu. Sam
   wysłany tekst nie jest przechowywany (tylko jego skrót SHA-256). Opublikowana zamaskowana
-  wersja jest treścią postu i zostaje razem z nim. Po tych 30 dniach z pracy wtyczki
+  wersja jest treścią postu i zostaje razem z nim. Zgłoszenie błędnego werdyktu (numer postu,
+  etykiety, profil, oznaczenie wersji; bez danych autora i moderatora) jest usuwane 30 dni po
+  decyzji, a tekst postu jest w nim tylko przy włączonej zgodzie i tylko do odpowiedzi bramy.
+  Wycofania zgody zostają do potwierdzenia przez bramę i 30 dni po nim, a informacja, że pod
+  danym kluczem przekazano teksty (czas i skrót klucza, nigdy sam klucz ani tekst) — do
+  potwierdzonego wycofania. Tekst już przekazany do sprawdzenia przechowuje usługa Minos według
+  własnych zasad, nie wtyczka. Po tych 30 dniach z pracy wtyczki
   zostają w rejestrach MyBB tylko **zgłoszenia z sygnałem „wsparcie”** w panelu moderatora
   (Zgłoszona zawartość): numer postu, jego wątku i forum, chwila i komentarz wtyczki
   z werdyktem — bez treści postu. Wtyczka ich nie usuwa; podlegają zasadom forum, jak
@@ -450,6 +537,18 @@ numer postu — nigdy treść błędu.
   powiadomieniu MyBB o nieprzeczytanych zgłoszeniach; wtyczka nie wysyła go moderatorom
   e-mailem ani prywatną wiadomością, nawet gdy forum tak ustawiło powiadamianie
   o zgłoszeniach (ustawienie MyBB `reportmethod`) — to robi tylko formularz zgłoszenia MyBB.
+- Zgłaszanie błędnych werdyktów — czego MyBB nie mówi wtyczce:
+  - dlaczego moderator ukrył post: ukryty z innego powodu niż jego treść (np. na prośbę autora,
+    nie na temat) też zostanie zgłoszony, podobnie jak zmiana, którą w żądaniu moderatora robi
+    inna wtyczka;
+  - że post poprawiono, zanim moderator o nim zdecydował: zgłoszenie idzie (bez tekstu), choć
+    moderator zatwierdził już inną treść;
+  - czy przy ukryciu wątku z odpowiedziami chodziło o pierwszy post: takiej decyzji wtyczka nie
+    zgłasza;
+  - kto zlecił opóźnioną moderację („Delayed Moderation”): wykonuje ją zadanie MyBB bez
+    użytkownika, więc nie jest zgłaszana;
+  - jaki wątek był wcześniej: wątek usunięty miękko przez autora, a potem jeszcze raz ukryty
+    przez moderatora, jest zgłaszany jak decyzja moderatora.
 - Klucz i sekret są przechowywane jak inne ustawienia MyBB: w bazie danych i w pliku
   `inc/settings.php`, jawnym tekstem. Panel administratora pokazuje tylko ich początek
   (a strony „Edytuj ustawienie” MyBB dla nich nie otwiera), ale zobaczy je każdy, kto ma
@@ -469,6 +568,22 @@ numer postu — nigdy treść błędu.
 usunąć także tabele wtyczki (historię ocen i oryginały ocenzurowanych postów); „Nie”
 zostawia je w bazie — ponowna instalacja z nich skorzysta. Potem usuń pliki wymienione
 w instrukcji instalacji.
+
+**Przed odinstalowaniem** ustaw „Przekazuj tekst postu do sprawdzenia przez człowieka” na „nie”
+(jeśli zgoda była włączona) i poczekaj, aż przy tym ustawieniu zniknie informacja o czekającym
+wycofaniu. Samo odinstalowanie też próbuje wycofać wszystko, także przy wyłączonej zgodzie (gdy
+ustawiony jest klucz): wysyła jedno zapytanie, zanim
+cokolwiek usunie, i czeka na odpowiedź **najwyżej 10 sekund**. Nie blokuje to
+odinstalowania — jeśli brama nie potwierdzi, mówi o tym komunikat MyBB o odinstalowaniu, a
+przekazane teksty zostają u recenzentów do końca ich okresu przechowywania. Wtyczka już
+wycofania nie ponowi (chyba że zostawisz tabele i zainstalujesz ją ponownie z tym samym
+kluczem): poproś operatora usługi Minos o wycofanie zgłoszeń klucza, zanim klucz zostanie
+unieważniony.
+
+**Dezaktywacja** wyłącza zadanie, więc jeśli zgoda jest włączona albo jakiś tekst przekazano,
+wtyczka wycofuje przy niej wszystko tak samo: jedno zapytanie, najwyżej 10 sekund. Wycofanie,
+którego brama nie potwierdzi, zostaje zapisane do ponownej aktywacji, a komunikat MyBB
+o dezaktywacji mówi, co zrobić.
 
 ## Licencja
 

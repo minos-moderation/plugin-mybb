@@ -8,7 +8,9 @@
  *
  * Reads a JSON job on stdin — `install` (settings to store after installing and
  * activating), `set` (settings to store), `user`, `posts` (`[thread, message, subject]`),
- * `edits` (pid → new message, written as MyBB's `update_post` writes it), `task` (run the
+ * `edits` (pid → new message, written as MyBB's `update_post` writes it), `moderate`
+ * (`[method, ids]` of MyBB's `Moderation`, called by a moderator, uid 9), `uninstall` (as the
+ * plugin list calls it once its question is answered), `task` (run the
  * plugin's task once) and `task_at` (run it once as at that Unix time) — and prints the
  * pids, the moment it ran and the plugin's sending state (`pause`, `foreign_answer`) as
  * JSON.
@@ -41,6 +43,17 @@ foreach ((array)($minosJob['posts'] ?? []) as $name => $minosPost) {
 foreach ((array)($minosJob['edits'] ?? []) as $minosPid => $minosMessage) {
     $minosForum->edit((int)$minosPid, (string)$minosMessage);
 }
+foreach ((array)($minosJob['moderate'] ?? []) as $minosCall) {
+    $minosForum->mybb->user = ['uid' => 9, 'postnum' => 1, 'moderateposts' => 0];
+    $GLOBALS['minos_test']['moderators'] = [9];
+    (new Moderation())->{$minosCall[0]}($minosCall[1]);
+}
+if (!empty($minosJob['uninstall'])) {
+    $minosForum->mybb->request_method = 'post';
+    $minosForum->mybb->input = ['uninstall' => '1'];
+    minos_deactivate();
+    minos_uninstall();
+}
 if (!empty($minosJob['task'])) {
     require_once MYBB_ROOT . 'inc/tasks/minos.php';
     task_minos(['tid' => 1]);
@@ -51,4 +64,5 @@ if (isset($minosJob['task_at'])) {
 $minosPlatform = \Minos\MyBB\Plugin::instance()->platform;
 echo json_encode(['pids' => $minosPids, 'plugin' => (new ReflectionClass(\Minos\MyBB\Plugin::class))->getFileName(),
     'now' => TIME_NOW, 'state' => ['pause' => $minosPlatform->state(\Minos\MyBB\Submitter::PAUSE),
-        'foreign_answer' => $minosPlatform->state(\Minos\MyBB\Submitter::FOREIGN)]]);
+        'foreign_answer' => $minosPlatform->state(\Minos\MyBB\Submitter::FOREIGN)],
+    'uninstalled' => (string)($minosForum->lang->success_plugin_uninstalled ?? '')]);

@@ -202,6 +202,7 @@ final class Submitter
         $forum = $this->platform->forumParsing((int)$post['fid']);
         $text = Text::ofPost($post, $thread, $forum, $own);
         $signals = $text['error'] ? null : self::linkSignals($post, $thread, $own, $forum);
+        $settings = new Settings($this->platform->settings());
         // Read now, in the author's request: a resubmission (the task) has no author.
         $first = $this->platform->currentUserHasNoPosts();
         $row = [
@@ -219,11 +220,11 @@ final class Submitter
             'sent_sha256'  => self::digest($text),
             'first_post'   => $first === null ? '' : ($first ? '1' : '0'),
             'own_subject'  => $own ? 1 : 0,
+            'sent_profile' => (string)$settings->profile(),
         ];
         $this->platform->addPending($row);
         $row = $this->platform->pending($pid) ?? $row;
 
-        $settings = new Settings($this->platform->settings());
         if (!$settings->active()) {
             // Switched on, but nothing can be sent: the failure mode, at once.
             $this->decideWithout($row, Status::REASON_NOT_CONFIGURED, $settings, $now);
@@ -469,6 +470,7 @@ final class Submitter
         $shape = [
             'truncated' => $text['truncated'] ? 1 : 0, 'prefix_len' => $text['prefix_len'],
             'text_len' => $text['text_len'], 'sent_sha256' => self::digest($text),
+            'sent_profile' => (string)$settings->profile(),
         ];
         $this->platform->updatePending($pid, $shape, Status::RETRY, self::rev($row));
         return [

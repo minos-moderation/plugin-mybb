@@ -8,11 +8,13 @@ namespace Minos\MyBB;
  * The plugin's life in MyBB's plugin list: `_info`, `_install`, `_is_installed`,
  * `_uninstall`, `_activate`, `_deactivate`.
  *
- * - Install: the two tables, the settings group "Minos" (Polish titles), the task
+ * - Install: the plugin's tables, the settings group "Minos" (Polish titles), the task
  *   (switched off until activation).
  * - Activate: refreshes the settings' texts (the webhook address in them follows `bburl`)
- *   without touching their values, and switches the task on. Deactivate switches it off.
- * - Uninstall: removes the settings and the task and asks whether to drop the tables too —
+ *   without touching their values, and switches the task on. Deactivate switches it off,
+ *   after it tried to withdraw the consent to human review ({@see Consent}).
+ * - Uninstall: withdraws that consent in one request of at most 10 seconds, whatever the
+ *   answer removes the settings and the task and asks whether to drop the tables too —
  *   "No" keeps the history and the originals of censored posts.
  *
  * Setting titles live in the database, rendered in Polish at install and activation, not
@@ -33,12 +35,23 @@ final class Installer
     /** The request input that asks to clear a masked setting. */
     public const SECRET_CLEAR = 'minos_secret_clear';
 
+    /**
+     * The state key ({@see Platform::state}) of the moment a deactivation began, kept until the
+     * next activation. A run of the task that MyBB had already started takes the plugin for
+     * switched off while it is there, and only {@see activate} removes it.
+     */
+    public const LEAVING = 'leaving';
+
     /** @var Platform */
     private $platform;
 
-    public function __construct(Platform $platform)
+    /** @var Consent */
+    private $consent;
+
+    public function __construct(Platform $platform, Consent $consent)
     {
         $this->platform = $platform;
+        $this->consent = $consent;
     }
 
     /**
@@ -84,8 +97,13 @@ final class Installer
     /**
      * `minos_uninstall()`. On the first (GET) request it asks about the tables and the ACP
      * ends the request; the answer comes back as a POST, with `no` for "No".
+     *
+     * Before anything goes, the consent is withdrawn while the key is still stored (shared rule
+     * R7). When the gateway does not confirm it, MyBB's own message about the uninstall says so.
+     *
+     * @param int|null $now Unix seconds (now by default).
      */
-    public function uninstall(): void
+    public function uninstall(?int $now = null): void
     {
         if ($this->platform->requestMethod() !== 'post') {
             $this->platform->acpConfirm(
@@ -94,22 +112,33 @@ final class Installer
                 $this->platform->lang('minos_uninstall_title'));
             return;
         }
+        if (!$this->consent->beforeUninstall($now ?? time())) {
+            $this->platform->addToUninstalledMessage(
+                htmlspecialchars($this->platform->lang('minos_uninstall_not_withdrawn'), ENT_QUOTES, 'UTF-8'));
+        }
         $this->platform->removeSettings();
         $this->platform->removeTask();
-        $this->platform->removeState([Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE, Submitter::FOREIGN,
-            Receiver::REJECTED]);
+        $this->platform->removeState([self::LEAVING, Task::SWITCHED_OFF, Submitter::REFUSAL, Submitter::PAUSE,
+            Submitter::FOREIGN, Receiver::REJECTED, ReportSender::REPORT_REFUSED, ReportSender::TEXT_LOST, Consent::NOT_SAVED]);
         if ($this->platform->input('no') === null) {
             $this->platform->dropTables();
         }
     }
 
     /**
-     * `minos_activate()`.
+     * `minos_activate()`. It ends what {@see deactivate} began, before the task may run again.
+     *
+     * @param int|null $now Unix seconds (now by default).
      */
-    public function activate(): void
+    public function activate(?int $now = null): void
     {
         $this->platform->createTables(); // tables kept by an earlier uninstall are reused
         $this->platform->saveSettings($this->group(), $this->settings());
+        if ($this->platform->state(self::LEAVING) !== null) {
+            // A run that overlapped the deactivation may have cleared the mark (shared rule F9).
+            $this->markSwitchedOff($now ?? time());
+            $this->platform->setState(self::LEAVING, null);
+        }
         $this->platform->saveTask($this->task(1));
         $this->platform->setTaskEnabled(true);
     }
@@ -121,16 +150,45 @@ final class Installer
      * so the task's first run after activation sends again what was waiting
      * ({@see Task::run}).
      *
+     * The order matters, because the withdrawal may wait 10 seconds for the gateway while MyBB
+     * still counts the plugin as active: the task goes off first, so that no run starts; then
+     * {@see LEAVING} holds back the one that had already started; only then is the consent
+     * withdrawn. No text leaves after the withdrawal (shared rules R6, R7).
+     *
+     * MyBB's uninstall calls this function too, before `minos_uninstall()`, on the request that
+     * only asks its question as well: asking changes nothing, and the uninstall itself
+     * withdraws the consent, once.
+     *
      * @param int|null $now Unix seconds (now by default).
      */
     public function deactivate(?int $now = null): void
     {
-        if ($this->platform->state(Task::SWITCHED_OFF) === null) {
-            $this->platform->setState(Task::SWITCHED_OFF, $now ?? time());
+        // As `plugins.php` reads it: `get_input('uninstall') == 1`, where an array is ''.
+        $uninstall = $this->platform->input('uninstall');
+        $uninstalling = is_scalar($uninstall) && $uninstall == 1;
+        if ($uninstalling && $this->platform->requestMethod() !== 'post') {
+            return;
         }
         $this->platform->setTaskEnabled(false);
+        $this->platform->setState(self::LEAVING, $now ?? time());
+        $this->markSwitchedOff($now ?? time());
+        if (!$uninstalling && !$this->consent->beforeDeactivation($now ?? time())) {
+            $this->platform->addToDeactivatedMessage(
+                htmlspecialchars($this->platform->lang('minos_deactivate_not_withdrawn'), ENT_QUOTES, 'UTF-8'));
+        }
         foreach (Settings::SECRET_NAMES as $name) {
             $this->platform->setOptionscode($name, self::maskedInput($name, $this->platform->lang('minos_secret_inactive')));
+        }
+    }
+
+    /**
+     * Notes that the plugin is off, unless that is noted already: what waits is sent again once
+     * it is on.
+     */
+    private function markSwitchedOff(int $now): void
+    {
+        if ($this->platform->state(Task::SWITCHED_OFF) === null) {
+            $this->platform->setState(Task::SWITCHED_OFF, $now);
         }
     }
 
@@ -178,6 +236,8 @@ final class Installer
             Settings::NOTIFY_SUBSCRIBERS => ['notify_subscribers', 'yesno', '1'],
             Settings::FORUMS          => ['forums', 'forumselect', '-1'],
             Settings::SKIP_MODERATORS => ['skip_moderators', 'yesno', '1'],
+            // Shared rule R3: only a person switches it on, never an install or an update.
+            Settings::REPORT_CONSENT  => ['report_consent', 'yesno', '0'],
         ];
         $settings = [];
         foreach ($definitions as $name => [$short, $optionscode, $value]) {

@@ -243,6 +243,7 @@ final class TaskTest extends PluginTestCase
         $waiting = $this->heldReply('Czekał podczas wyłączenia.');
         $datacache = self::datacache();
         $this->request($datacache)->installer->deactivate(TIME_NOW);
+        $this->request($datacache)->installer->activate(TIME_NOW);
         $sent = new RecordingTransport();
         $resending = $this->request($datacache, $sent);
         $this->request($datacache, new RecordingTransport([RecordingTransport::refused(429, 'kolejka_pelna', 60)]));
@@ -269,6 +270,7 @@ final class TaskTest extends PluginTestCase
         $waiting = $this->heldReply('Czekał podczas wyłączenia.');
         $datacache = self::datacache();
         $this->request($datacache)->installer->deactivate(TIME_NOW);
+        $this->request($datacache)->installer->activate(TIME_NOW);
         $sent = new RecordingTransport();
         $first = $this->request($datacache, $sent);
         $second = $this->request($datacache, $sent);

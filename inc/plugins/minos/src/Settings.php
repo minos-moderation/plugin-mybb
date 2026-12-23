@@ -29,6 +29,7 @@ final class Settings
     public const FORUMS = 'minos_forums';
     public const SKIP_MODERATORS = 'minos_skip_moderators';
     public const NOTIFY_SUBSCRIBERS = 'minos_notify_subscribers';
+    public const REPORT_CONSENT = 'minos_report_consent';
 
     /** The two secret settings: never rendered back, never logged. */
     public const SECRET_NAMES = [self::API_KEY, self::WEBHOOK_SECRET];
@@ -253,6 +254,28 @@ final class Settings
     public function notifySubscribers(): bool
     {
         return (string)($this->raw[self::NOTIFY_SUBSCRIBERS] ?? '1') !== '0';
+    }
+
+    /**
+     * Whether the forum consents to hand a post's text to human review with the report of a
+     * wrong verdict (shared rule R3).
+     *
+     * @return bool True only for exactly `1`; off by default.
+     */
+    public function reportConsent(): bool
+    {
+        return (string)($this->raw[self::REPORT_CONSENT] ?? '0') === '1';
+    }
+
+    /**
+     * The key's fingerprint: tells which key a text left under without storing the key again.
+     *
+     * @return string SHA-256, 64 hex characters; '' without a usable key.
+     */
+    public function keyFingerprint(): string
+    {
+        $key = $this->apiKey();
+        return $key === null ? '' : hash('sha256', $key);
     }
 
     /**

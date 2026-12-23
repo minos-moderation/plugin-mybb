@@ -30,6 +30,12 @@ namespace Minos\MyBB;
  *   the posts the gateway flagged with `wsparcie` (the author may need support) on their
  *   own list, and the log of codes. Each list shows its 50 newest rows.
  *
+ * And what the shared rules R1–R7 ask an administrator to know: beside the consent setting,
+ * what waits to be sent and a text the review did not take; on every ACP page — also while the
+ * plugin is switched off — a report the gateway refused, a withdrawal that needs a person, and
+ * a key that was not replaced because texts that left under it are not withdrawn; on the
+ * plugin's page, the reports, each with a button that withdraws its text from the review.
+ *
  * Everything shown is escaped here; the texts are the Polish language file's.
  * No PHP 8 syntax.
  */
@@ -47,34 +53,53 @@ final class Admin
     /** The gateway's verdicts, in the order the page counts them (wire values). */
     public const VERDICTS = ['bezpieczne', 'ocenzurowane', 'zablokowane', 'nieocenione'];
 
+    /** The input of the page's button that withdraws one report's text: the report's id. */
+    public const WITHDRAW = 'minos_withdraw';
+
     /** @var Platform */
     private $platform;
 
-    public function __construct(Platform $platform)
+    /** @var Consent */
+    private $consent;
+
+    public function __construct(Platform $platform, Consent $consent)
     {
         $this->platform = $platform;
+        $this->consent = $consent;
     }
 
     /**
      * `admin_config_settings_change`: before MyBB saves the settings, a typed key or secret
-     * is moved into `upsetting`; an empty field keeps the stored value.
+     * is moved into `upsetting`; an empty field keeps the stored value. The withdrawal of a
+     * consent switched off is stored first ({@see Consent::beforeSettingsSaved}), and a key
+     * under which texts left is kept until they are withdrawn: no other key can do it (shared
+     * rule R7).
+     *
+     * @param int|null $now Unix seconds (now by default).
      */
-    public function onSettingsChange(): void
+    public function onSettingsChange(?int $now = null): void
     {
         if ($this->platform->requestMethod() !== 'post') {
             return;
         }
+        if ($this->platform->state(Consent::NOT_SAVED) !== null) {
+            $this->platform->setState(Consent::NOT_SAVED, null);
+        }
+        $this->consent->beforeSettingsSaved($now ?? time());
+        $stored = new Settings($this->platform->settings());
         $typed = $this->platform->input(Installer::SECRET_INPUT);
         $clear = $this->platform->input(Installer::SECRET_CLEAR);
         foreach (Settings::SECRET_NAMES as $name) {
             $value = is_array($typed) && is_string($typed[$name] ?? null) ? trim($typed[$name]) : '';
-            if ($value !== '') {
-                $this->platform->submitSetting($name, $value);
-            } elseif (is_array($clear) && !empty($clear[$name])) {
-                $this->platform->submitSetting($name, '');
-            } else {
+            if ($value === '' && (!is_array($clear) || empty($clear[$name]))) {
                 continue;
             }
+            if ($name === Settings::API_KEY && $value !== $stored->apiKey()
+                && ReportSender::keyIsLocked($this->platform, $stored->keyFingerprint())) {
+                $this->platform->setState(Consent::NOT_SAVED, Consent::KEY_KEPT);
+                continue;
+            }
+            $this->platform->submitSetting($name, $value);
             if ($name === Settings::WEBHOOK_SECRET) {
                 // The refusals counted so far were checked against the old secret.
                 $this->platform->setState(Receiver::REJECTED, null);
@@ -84,13 +109,20 @@ final class Admin
 
     /**
      * `admin_formcontainer_output_row`: beside a secret setting, its prefix and a "clear"
-     * box; beside the secret, the webhook address to register with the key.
+     * box; beside the secret, the webhook address to register with the key; beside the consent
+     * to human review, what waits to be sent.
      *
      * @param array<string,mixed> $args MyBB's hook arguments (references).
      */
     public function onFormRow(array &$args): void
     {
         $id = is_array($args['row_options'] ?? null) ? (string)($args['row_options']['id'] ?? '') : '';
+        if ($id === 'row_setting_' . Settings::REPORT_CONSENT) {
+            foreach ($this->reportStatus(time()) as $line) {
+                $args['description'] = (string)($args['description'] ?? '') . '<br /><strong>' . self::e($line) . '</strong>';
+            }
+            return;
+        }
         $name = substr($id, strlen('row_setting_'));
         if (strncmp($id, 'row_setting_', 12) !== 0 || !in_array($name, Settings::SECRET_NAMES, true)) {
             return;
@@ -151,12 +183,16 @@ final class Admin
      */
     public function onLoad(): void
     {
+        $location = $this->platform->acpLocation();
+        $ours = $location['module'] === 'tools' && $location['action'] === self::ACTION;
+        if ($ours && $this->platform->requestMethod() === 'post' && $this->platform->input(self::WITHDRAW) !== null) {
+            $this->withdrawOne((int)$this->platform->input(self::WITHDRAW), time());
+        }
         $notice = $this->notice();
         if ($notice !== null) {
             $this->platform->acpMessage($notice);
         }
-        $location = $this->platform->acpLocation();
-        if ($location['module'] === 'tools' && $location['action'] === self::ACTION) {
+        if ($ours) {
             $this->platform->acpOutput($this->platform->lang('minos_acp_title'), $this->page());
         }
     }
@@ -171,12 +207,21 @@ final class Admin
     {
         $now = $now ?? time();
         $settings = new Settings($this->platform->settings());
-        if (!$settings->enabled()) {
-            return null;
-        }
+        $notices = array_merge($settings->enabled() ? $this->moderationNotices($settings, $now) : [],
+            array_map([self::class, 'e'], $this->reportNotices($settings, $now)));
+        return $notices === [] ? null : implode('<br />', $notices);
+    }
+
+    /**
+     * The notices about assessing posts, while the plugin is switched on.
+     *
+     * @return array<int,string> Escaped HTML.
+     */
+    private function moderationNotices(Settings $settings, int $now): array
+    {
         $problems = $settings->problems();
         if ($problems !== []) {
-            return self::e($this->platform->lang('minos_notice_problems', $this->problemList($problems)));
+            return [self::e($this->platform->lang('minos_notice_problems', $this->problemList($problems)))];
         }
         $notices = [];
         // Every ACP page asks; a missing table must not turn that into a database error.
@@ -203,7 +248,88 @@ final class Admin
             $notices[] = self::e($this->platform->lang('minos_notice_signature', (string)$rejections['count'],
                 date('Y-m-d H:i', $rejections['at']), $this->platform->lang('minos_signature_' . $rejections['reason'])));
         }
-        return $notices === [] ? null : implode('<br />', $notices);
+        return $notices;
+    }
+
+    /**
+     * The notices about reports of wrong verdicts and the consent (shared rules R4, R6, R7),
+     * whatever the switch.
+     *
+     * @return array<int,string> Texts, not escaped.
+     */
+    private function reportNotices(Settings $settings, int $now): array
+    {
+        if (!$this->platform->reportTablesExist()) {
+            return [];
+        }
+        $notices = [];
+        $current = $settings->keyFingerprint();
+        $kept = $this->platform->state(Consent::NOT_SAVED);
+        if ($kept === Consent::CONSENT_KEPT) {
+            $notices[] = $this->platform->lang('minos_notice_consent_kept');
+        } elseif ($kept === Consent::KEY_KEPT && ReportSender::keyIsLocked($this->platform, $current)) {
+            $notices[] = $this->platform->lang('minos_notice_key_kept');
+        }
+        $refused = $this->platform->state(ReportSender::REPORT_REFUSED);
+        if (is_array($refused) && (int)($refused['at'] ?? 0) > $now - Task::LOG_RETENTION_S) {
+            $notices[] = $this->platform->lang('minos_notice_report_refused', (string)($refused['kod'] ?? ''),
+                date('Y-m-d H:i', (int)$refused['at']));
+        }
+        foreach ($this->platform->openWithdrawals() as $row) {
+            $status = (int)$row['http_status'];
+            if (ReportSender::isHopeless($row)) {
+                $notices['hopeless'] = $this->platform->lang('minos_notice_withdraw_unknown_key');
+            } elseif ($row['key_fp'] !== $current) {
+                $notices['key'] = $this->platform->lang('minos_notice_withdraw_other_key');
+            } elseif ($status >= 300 && $status < 500 && $status !== 408 && $status !== 429) {
+                $notices['refused'] = $this->platform->lang('minos_notice_withdraw_refused', (string)$row['error_code']);
+            }
+        }
+        return array_values($notices);
+    }
+
+    /**
+     * What waits to be told to the gateway, and a consented text the review did not take.
+     *
+     * @return array<int,string> Texts, not escaped.
+     */
+    private function reportStatus(int $now): array
+    {
+        if (!$this->platform->reportTablesExist()) {
+            return [];
+        }
+        $lines = [];
+        $reports = $this->platform->waitingReports();
+        if ($reports > 0) {
+            $lines[] = $this->platform->lang('minos_reports_waiting', (string)$reports);
+        }
+        $withdrawals = count($this->platform->openWithdrawals());
+        if ($withdrawals > 0) {
+            $lines[] = $this->platform->lang('minos_withdrawals_waiting', (string)$withdrawals);
+        }
+        $lost = (int)$this->platform->state(ReportSender::TEXT_LOST);
+        if ($lost > $now - Task::LOG_RETENTION_S) {
+            $lines[] = $this->platform->lang('minos_text_lost', date('Y-m-d H:i', $lost));
+        }
+        return $lines;
+    }
+
+    /**
+     * The page's button: one report's text is withdrawn from the review (shared rule R6).
+     * MyBB has checked the form's token: `admin/index.php` makes a POST without it a GET.
+     */
+    private function withdrawOne(int $rid, int $now): void
+    {
+        try {
+            $queued = $this->platform->reportTablesExist() && $this->consent->withdrawOne($rid, $now);
+        } catch (\Throwable $e) {
+            $this->platform->log('error', 'withdraw', 0, $now);
+            $this->platform->acpMessage(self::e($this->platform->lang('minos_withdraw_failed')));
+            return;
+        }
+        if ($queued) {
+            $this->platform->acpMessage(self::e($this->platform->lang('minos_withdraw_queued')), 'success');
+        }
     }
 
     /**
@@ -308,6 +434,8 @@ final class Admin
             'minos_acp_col_time',
         ], $rows, $this->platform->lang('minos_acp_support_desc'), $this->platform);
 
+        $html .= $this->reportsTable($settings, $now);
+
         $rows = [];
         foreach ($this->platform->recentLog(self::ROWS) as $entry) {
             $rows[] = [
@@ -321,6 +449,39 @@ final class Admin
             'minos_acp_col_time', 'minos_acp_col_event', 'minos_acp_col_code', 'minos_acp_col_post',
         ], $rows, '', $this->platform);
         return $html;
+    }
+
+    /**
+     * The reports of wrong verdicts: the labels and what became of each, never a text.
+     */
+    private function reportsTable(Settings $settings, int $now): string
+    {
+        if (!$this->platform->reportTablesExist()) {
+            return '';
+        }
+        $rows = [];
+        foreach ($this->platform->recentReports(self::ROWS) as $report) {
+            $category = (string)$report['from_category'];
+            $rows[] = [
+                '#' . (int)$report['pid'],
+                (string)$report['from_label'] . ($category !== '' ? ' (' . $category . ')' : ''),
+                (string)$report['to_label'],
+                $this->platform->lang('minos_report_status_' . $report['status'])
+                    . ((string)$report['error_code'] !== '' ? ' (' . $report['error_code'] . ')' : ''),
+                (int)$report['text_at'] > 0
+                    ? ['button' => $this->platform->lang('minos_withdraw_button'), 'name' => self::WITHDRAW,
+                        'value' => (string)(int)$report['rid'], 'key' => $this->platform->postCode()]
+                    : $this->platform->lang('minos_report_no_text'),
+                date('Y-m-d H:i', (int)$report['created_at']),
+            ];
+        }
+        $lines = array_merge([$this->platform->lang('minos_acp_reports_desc'),
+            $this->platform->lang($settings->reportConsent() ? 'minos_acp_reports_consent_on' : 'minos_acp_reports_consent_off')],
+            $this->reportStatus($now));
+        return self::table($this->platform->lang('minos_acp_reports'), [
+            'minos_acp_col_post', 'minos_acp_col_given', 'minos_acp_col_decided', 'minos_acp_col_status',
+            'minos_acp_col_text', 'minos_acp_col_time',
+        ], $rows, implode(' ', $lines), $this->platform);
     }
 
     /**
@@ -371,7 +532,8 @@ final class Admin
      * A table in the ACP's look.
      *
      * @param array<int,string>              $headers  Language keys (none: a two-column list).
-     * @param array<int,array<int,mixed>>    $rows     Cells: text, or `['url' => …, 'text' => …]`.
+     * @param array<int,array<int,mixed>>    $rows     Cells: text, `['url' => …, 'text' => …]`, or a
+     *     button that posts one field to this page (`button`, `name`, `value`, `key`).
      */
     private static function table(string $title, array $headers, array $rows, string $description, ?Platform $platform = null): string
     {
@@ -395,9 +557,17 @@ final class Admin
         foreach ($rows as $row) {
             $html .= '<tr>';
             foreach ($row as $cell) {
-                $html .= '<td>' . (is_array($cell)
-                    ? '<a href="' . self::e($cell['url']) . '" target="_blank" rel="noopener">' . self::e($cell['text']) . '</a>'
-                    : self::e((string)$cell)) . '</td>';
+                if (is_array($cell) && isset($cell['button'])) {
+                    $cell = '<form method="post" action="index.php?module=tools-' . self::ACTION . '">'
+                        . '<input type="hidden" name="my_post_key" value="' . self::e($cell['key']) . '" />'
+                        . '<input type="hidden" name="' . self::e($cell['name']) . '" value="' . self::e($cell['value']) . '" />'
+                        . '<input type="submit" class="submit_button" value="' . self::e($cell['button']) . '" /></form>';
+                } else {
+                    $cell = is_array($cell)
+                        ? '<a href="' . self::e($cell['url']) . '" target="_blank" rel="noopener">' . self::e($cell['text']) . '</a>'
+                        : self::e((string)$cell);
+                }
+                $html .= '<td>' . $cell . '</td>';
             }
             $html .= '</tr>';
         }

@@ -18,6 +18,9 @@ final class Browser
     /** @var string The cookie jar file. */
     private $jar;
 
+    /** @var string Cookies a page's script would have set. */
+    private $scripted = '';
+
     /** @var int The last answer's status. */
     public $status = 0;
 
@@ -35,6 +38,14 @@ final class Browser
         if (is_file($this->jar)) {
             unlink($this->jar);
         }
+    }
+
+    /**
+     * Sets a cookie, as a page's script would (this browser runs none).
+     */
+    public function cookie(string $name, string $value): void
+    {
+        $this->scripted = $name . '=' . rawurlencode($value);
     }
 
     /**
@@ -124,6 +135,9 @@ final class Browser
             CURLOPT_HTTPHEADER     => $headers,
             CURLOPT_CUSTOMREQUEST  => $method,
         ]);
+        if ($this->scripted !== '') {
+            curl_setopt($curl, CURLOPT_COOKIE, $this->scripted);
+        }
         if ($body !== null) {
             curl_setopt($curl, CURLOPT_POSTFIELDS, $body);
         }
