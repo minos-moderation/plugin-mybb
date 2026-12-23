@@ -434,8 +434,8 @@ final class Submitter
         $pid = (int)$row['pid'];
         $post = $this->platform->post($pid);
         if ($post === null || $post['visible'] !== 0) {
-            if ($this->platform->claimPending($pid, $now)) {
-                $this->platform->updatePending($pid, [
+            if ($this->platform->claimPending($pid, Status::OPEN, false, self::rev($row))) {
+                $this->platform->finishClaim($pid, [
                     'status' => $post === null ? Status::GONE : Status::SUPERSEDED, 'decided_at' => $now,
                 ]);
             }
@@ -729,8 +729,13 @@ final class Submitter
      */
     private function decideWithout(array $row, string $reason, Settings $settings, int $now): void
     {
-        if ($this->platform->claimPending((int)$row['pid'], $now, Status::OPEN, false, self::rev($row))) {
+        if (!$this->platform->claimPending((int)$row['pid'], Status::OPEN, false, self::rev($row))) {
+            return;
+        }
+        try {
             $this->applier->failure($row, $reason, $settings, $now);
+        } catch (ClaimLost $e) {
+            return; // another step's row by now
         }
     }
 

@@ -62,7 +62,7 @@ final class SupportTest extends PluginTestCase
     public function testADeliveryBesideOneBeingAppliedIsDeliveredAgain(): void
     {
         $pid = $this->heldReply('Dostarczony dwa razy naraz.');
-        self::assertTrue($this->forum->platform()->claimPending($pid, TIME_NOW), 'the guard: the other delivery claimed it');
+        self::assertTrue($this->forum->platform()->claimPending($pid), 'the guard: the other delivery claimed it');
 
         $code = $this->forum->deliver(self::support($pid));
 

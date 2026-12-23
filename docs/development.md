@@ -30,6 +30,7 @@ The classes:
 | `Settings` | Reads and checks the settings; everything that decides publish or hold is read fail-closed. |
 | `Text` | Post → `tekst`: what readers see (MyBB's rendering rules, per forum), the first 3000 characters; the link signals. |
 | `TextError` | A PCRE failure inside `Text`: the text could not be read (`error: true`, never `''`). |
+| `ClaimLost` | The step's claim on a row was given back before its outcome: nothing is recorded. |
 | `SignalError` | The `wsparcie` report of an applied verdict could not be written: the verdict stands, the webhook answers `500`, the redelivery raises the report. |
 | `ReportTables` | A trait of `Platform`, in its own file for its size: the three tables of reports and withdrawals, and what a decision reads of MyBB. |
 | `Gateway` | The gateway over cURL. `POST /api/v1/b2b/oceny`: reads answers into accepted (`202` only, for the items its `przyjete` names) / retry (429, 408, 5xx, no answer, a 2xx other than 202) / config error. `tell`: one request to a report route (R1–R7). |
@@ -425,8 +426,12 @@ applying for more than 5 min ─► back to claimed_from (the task)
   `claimed_from` and `claimed_at`; only the caller that changed it applies anything.
   Repeated and concurrent deliveries, and the task beside the webhook, apply nothing twice.
   A delivery that meets a row another step has claimed answers `503`, so the gateway
-  delivers it again after that step. The task gives back claims older than 5 minutes
-  (their holder died).
+  delivers it again after that step. The task gives back claims older than 5 minutes.
+  `claimed_at` is the clock when the row is taken, not when the run or the request began, and
+  the 5 minutes are counted by the clock too. A step looks whether it still holds its claim
+  before it touches the post (`holdsClaim`) and records the outcome by one conditional `UPDATE`
+  (`finishClaim`); when the claim was given back meanwhile it records nothing (`ClaimLost`), and
+  a webhook answers `503`. The task claims only the revision it listed.
 - The receive timeout is at least 20 minutes (the gateway's 15-minute TTL plus grace). A
   post the failure mode published (`fail-open`) is marked `auto_published`; a verdict that
   still arrives is applied by `Applier::late` while the post is public and untouched
@@ -498,7 +503,7 @@ applying for more than 5 min ─► back to claimed_from (the task)
   of the task's timeout loop, one row's item in a resubmission, each batch's send, and the
   webhook's `verdict()`/`late()`. `Applier::failedStep` logs `error` with the step as its
   code and the post id (never `getMessage()`), counts it in `apply_errors` and gives the
-  claim back (`Platform::countFailure`); the webhook answers `500` so the gateway delivers
+  claim back (`Platform::countFailure`: its own, never another step's); the webhook answers `500` so the gateway delivers
   again. After 3 failed steps the row is `held` with `apply_error` (a fail-open post stays
   published, its late window closed) and nothing more is done to the post. A failed
   batch is only logged; its rows stay due. A redelivery after a half-applied verdict finds
@@ -555,7 +560,7 @@ those of the locked client, `v0.3.0`.
 | `F5b` | any other 4xx is a configuration error | `Gateway` reads it as a configuration error; `Applier::failure` with `config_error`, the code logged and shown in the ACP notice (never the key or the body); `SubmissionTest::testAConfigurationErrorAppliesTheFailureModeAndIsShownToTheAdministrator`, `testASuccessAfterAConfigurationErrorClearsTheNotice` |
 | `F5c` | a `ponow_za_s` past the time-out: the failure mode at once | `Submitter` compares the gateway's `ponow_za_s` as given with the row's time-out before its own cap: past it, the failure mode at once (`gateway_limit`); `PauseTest::testAFarPonowZaSWritesNoRetryPastTheTimeout`, `testDuringTheDailyLimitANewPostIsNotSentAndGetsTheFailureModeAtOnce`, `SubmissionTest::testAnOverloadLongerThanTheTimeoutAppliesTheFailureModeAtOnce` |
 | `F5d` | optional: re-send what fail-open published unassessed once the limit renews | not implemented: the rule is optional and off by default (nie wdrożono, reguła opcjonalna); not a deviation |
-| `F6` | a failing row never stops a loop | `Task::run` and `Submitter::resubmit` handle each row in its own `try`; `Applier::failedStep` logs the step and the post id only and gives the claim back, and after `MAX_FAILURES` leaves the row to a human; `FailureIsolationTest` |
+| `F6` | a failing row never stops a loop | `Task::run` and `Submitter::resubmit` handle each row in its own `try`; `Applier::failedStep` logs the step and the post id only and gives the claim back, and after `MAX_FAILURES` leaves the row to a human; `FailureIsolationTest`, `ClaimTest` |
 | `F7` | no text to assess → the failure mode; a bare address and visible punctuation are text | `Text::shows`: an image MyBB shows as an image, an embedded video, an attachment, a link without a label (`alt`/`title` notwithstanding) or only invisible characters → `no_text`, nothing sent. An emoticon (`:)`) is text: MyBB shows its smilie image, but the characters the author typed are sent and assessed; so is a line of punctuation such as `\|---\|` (MyCode has no tables); `NoTextTest` |
 | `F8` | switched on without a usable configuration: the failure mode; a fresh install is off | `Settings::active` and `problems`: switched on but unable to submit, every new post gets the failure mode (`not_configured`) and every ACP page says why (`Admin::notice`); `Installer` installs switched off; `SubmissionTest::testSwitchedOnButUnableToSubmitEveryNewPostGetsTheFailureMode`, `InstallerTest::testAFreshInstallStartsSwitchedOffAndHoldsNothing`, `AdminTest::testTheNoticeNamesWhatIsMissing` |
 | `F9` | switched on again: what waited is re-sent with a fresh time-out | the task's first run after switching on or activating re-sends every row still waiting (`Platform::rearmWaiting`: `retry` due now, a fresh `submitted_at`), under the same id (the gateway refuses a repeated id only within one request); `TaskTest::testSwitchingBackOnSendsAgainWhatWasWaitingWithAFreshTimeout`, `testActivationAfterADeactivationSendsAgainWhatWasWaiting`, with a run inside the deactivation `WithdrawalTest::testARunInsideTheDeactivationsRequestSendsNothingAndUndoesNothing`, `testAnActivationRestoresTheMarkAnOverlappingRunCleared` |

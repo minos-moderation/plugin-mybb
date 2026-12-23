@@ -156,9 +156,11 @@ final class Receiver
         }
         // The claims name the revision too: an edit between the read above and the claim
         // starts a new one, and this verdict is then not applied.
-        if ($this->platform->claimPending($pid, $now, Status::OPEN, false, $rev)) {
+        if ($this->platform->claimPending($pid, Status::OPEN, false, $rev)) {
             try {
                 $this->applier->verdict($row, $payload, $settings, $now);
+            } catch (ClaimLost $e) {
+                return 503; // the row is another step's: the redelivery meets its outcome
             } catch (SignalError $e) {
                 return 500; // applied, its report not raised: the redelivery raises it
             } catch (\Throwable $e) {
@@ -166,20 +168,24 @@ final class Receiver
                 return 500; // the gateway delivers again
             }
         } elseif ((int)$row['auto_published'] === 1
-            && $this->platform->claimPending($pid, $now, [Status::PUBLISHED], true, $rev)) {
+            && $this->platform->claimPending($pid, [Status::PUBLISHED], true, $rev)) {
             // Published by the failure mode before this verdict came: still applied.
             try {
                 $this->applier->late($row, $payload, $settings, $now);
+            } catch (ClaimLost $e) {
+                return 503; // the row is another step's: the redelivery meets its outcome
             } catch (SignalError $e) {
                 return 500;
             } catch (\Throwable $e) {
                 $this->applier->failedStep($pid, 'late', $now);
                 return 500;
             }
-        } elseif ($this->heldOnlyForTime($row) && $this->platform->claimTimedOut($pid, $now, $rev)) {
+        } elseif ($this->heldOnlyForTime($row) && $this->platform->claimTimedOut($pid, $rev)) {
             // Held by the failure mode because this verdict was late: applied as on time.
             try {
                 $this->applier->verdict($row, $payload, $settings, $now);
+            } catch (ClaimLost $e) {
+                return 503; // the row is another step's: the redelivery meets its outcome
             } catch (SignalError $e) {
                 return 500;
             } catch (\Throwable $e) {

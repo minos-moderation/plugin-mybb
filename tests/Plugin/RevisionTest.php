@@ -76,9 +76,9 @@ final class RevisionTest extends PluginTestCase
         $this->forum->edit($pid, 'Wersja pierwsza.');
         $platform = $this->forum->platform();
 
-        self::assertFalse($platform->claimPending($pid, TIME_NOW, Status::OPEN, false, 0));
+        self::assertFalse($platform->claimPending($pid, Status::OPEN, false, 0));
         self::assertSame(Status::RETRY, $this->forum->row($pid)['status']);
-        self::assertTrue($platform->claimPending($pid, TIME_NOW, Status::OPEN, false, 1));
+        self::assertTrue($platform->claimPending($pid, Status::OPEN, false, 1));
     }
 
     /**

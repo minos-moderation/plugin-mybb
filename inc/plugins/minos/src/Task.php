@@ -90,7 +90,7 @@ final class Task
             $this->reports->run($settings, $now);
             return ['timeouts' => 0, 'resent' => 0];
         }
-        $this->platform->releaseStaleClaims($now - self::CLAIM_TTL_S);
+        $this->platform->releaseStaleClaims(self::CLAIM_TTL_S);
         if ($this->platform->state(self::SWITCHED_OFF) !== null) {
             // On again: what waited while the plugin was off is sent again, with a fresh
             // timeout, instead of getting the failure mode all at once.
@@ -104,11 +104,14 @@ final class Task
             // One row that throws (a hook of another plugin inside `Moderation`, say) is that
             // row's problem: the others are still timed out, retried and pruned.
             try {
-                if ($this->platform->claimPending((int)$row['pid'], $now)) {
+                // Only the revision that waited too long: an edit since started its own wait.
+                if ($this->platform->claimPending((int)$row['pid'], Status::OPEN, false, (int)$row['rev'])) {
                     $this->applier->failure($row, Status::REASON_TIMEOUT, $settings, $now);
                     $this->platform->log('timeout', '', (int)$row['pid'], $now);
                     $timeouts++;
                 }
+            } catch (ClaimLost $e) {
+                continue; // another run's or a delivery's row by now
             } catch (\Throwable $e) {
                 $this->applier->failedStep((int)$row['pid'], 'timeout', $now);
             }

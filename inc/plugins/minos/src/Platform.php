@@ -137,6 +137,9 @@ final class Platform
         self::RELAYED_TABLE => [self::RELAYED_COLUMNS, 'kid'],
     ];
 
+    /** @var array<int,int> The rows this process has claimed: the post => the claim's `claimed_at`. */
+    private $claims = [];
+
     /** @var object MyBB's `$mybb`. */
     private $mybb;
 
@@ -727,11 +730,11 @@ final class Platform
 
     /**
      * Takes a row, so exactly one webhook delivery or task run applies it (deliveries
-     * repeat, and the task runs beside the webhook). The status it had and the moment are
-     * recorded, so {@see releaseStaleClaims} can give back a claim whose holder died.
+     * repeat, and the task runs beside the webhook). The status it had and the moment, read
+     * from the clock, are recorded, so {@see releaseStaleClaims} can give back a claim whose
+     * holder died, and the holder can tell whether it still has it ({@see holdsClaim}).
      *
      * @param int               $pid              The post.
-     * @param int               $now              Unix seconds.
      * @param array<int,string> $from             The statuses it may be taken from.
      * @param bool              $autoPublishedOnly Only a row the plugin itself published
      *     in fail-open mode (`auto_published`).
@@ -739,20 +742,67 @@ final class Platform
      *     verdict for a revision an edit has since replaced is kept from being applied.
      * @return bool True for the one caller that changed it.
      */
-    public function claimPending(int $pid, int $now, array $from = Status::OPEN, bool $autoPublishedOnly = false,
+    public function claimPending(int $pid, array $from = Status::OPEN, bool $autoPublishedOnly = false,
         ?int $rev = null): bool
     {
         foreach ($from as $status) {
-            $this->db->update_query(self::PENDING_TABLE, [
-                'status' => Status::APPLYING, 'claimed_from' => $this->db->escape_string($status), 'claimed_at' => $now,
-            ], "pid='" . $pid . "' AND status='" . $this->db->escape_string($status) . "'"
-                . ($autoPublishedOnly ? " AND auto_published='1'" : '')
-                . ($rev !== null ? " AND rev='" . $rev . "'" : ''));
-            if ((int)$this->db->affected_rows() === 1) {
+            if ($this->claim($pid, $status, ($autoPublishedOnly ? " AND auto_published='1'" : '')
+                . ($rev !== null ? " AND rev='" . $rev . "'" : ''))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * One conditional `UPDATE` that takes a row, and the note that this process holds it.
+     *
+     * @param string $and More of the condition.
+     */
+    private function claim(int $pid, string $status, string $and): bool
+    {
+        $at = $this->clock();
+        $this->db->update_query(self::PENDING_TABLE, [
+            'status' => Status::APPLYING, 'claimed_from' => $this->db->escape_string($status), 'claimed_at' => $at,
+        ], "pid='" . $pid . "' AND status='" . $this->db->escape_string($status) . "'" . $and);
+        if ((int)$this->db->affected_rows() !== 1) {
+            return false;
+        }
+        $this->claims[$pid] = $at;
+        return true;
+    }
+
+    /**
+     * Whether this process still holds the claim it took: not once another run gave it back
+     * ({@see releaseStaleClaims}), whatever happened to the row since.
+     */
+    public function holdsClaim(int $pid): bool
+    {
+        return isset($this->claims[$pid]) && $this->countRows(self::PENDING_TABLE, $this->held($pid)) > 0;
+    }
+
+    /**
+     * Records the outcome of a claimed row and ends the claim: one conditional `UPDATE`, only
+     * while this process holds it, so an outcome never overwrites one recorded since.
+     *
+     * @param array<string,int|string> $fields Columns to set, `status` among them.
+     * @return bool False when the claim was lost, and nothing was written.
+     */
+    public function finishClaim(int $pid, array $fields): bool
+    {
+        if (!isset($this->claims[$pid])) {
+            return false;
+        }
+        $where = $this->held($pid);
+        unset($this->claims[$pid]);
+        $this->db->update_query(self::PENDING_TABLE, $this->escaped($fields), $where);
+        return (int)$this->db->affected_rows() === 1;
+    }
+
+    /** The condition of a row while this process holds it. */
+    private function held(int $pid): string
+    {
+        return "pid='" . $pid . "' AND status='" . Status::APPLYING . "' AND claimed_at='" . (int)$this->claims[$pid] . "'";
     }
 
     /**
@@ -762,17 +812,13 @@ final class Platform
      * {@see claimPending}, recording `held` as the status it was claimed from.
      *
      * @param int      $pid The post.
-     * @param int      $now Unix seconds.
      * @param int|null $rev Only while the row is at this revision.
      * @return bool True for the one caller that changed it.
      */
-    public function claimTimedOut(int $pid, int $now, ?int $rev = null): bool
+    public function claimTimedOut(int $pid, ?int $rev = null): bool
     {
-        $this->db->update_query(self::PENDING_TABLE, [
-            'status' => Status::APPLYING, 'claimed_from' => Status::HELD, 'claimed_at' => $now,
-        ], "pid='" . $pid . "' AND status='" . Status::HELD . "' AND verdict='" . Status::REASON_TIMEOUT . "'"
+        return $this->claim($pid, Status::HELD, " AND verdict='" . Status::REASON_TIMEOUT . "'"
             . ($rev !== null ? " AND rev='" . $rev . "'" : ''));
-        return (int)$this->db->affected_rows() === 1;
     }
 
     /**
@@ -814,30 +860,37 @@ final class Platform
     }
 
     /**
-     * Gives back claims older than a moment: the process that took them died between the
-     * claim and the outcome. The row returns to the status it was claimed from.
+     * Gives back claims older than a while: the process that took them died between the
+     * claim and the outcome, or is not to be waited for. The row returns to the status it was
+     * claimed from.
      *
-     * @param int $before Unix seconds.
+     * @param int $olderThanS Seconds, by the clock now.
      */
-    public function releaseStaleClaims(int $before): void
+    public function releaseStaleClaims(int $olderThanS): void
     {
         $this->db->write_query('UPDATE ' . $this->prefix . self::PENDING_TABLE
             . " SET status=claimed_from, claimed_at='0' WHERE status='" . Status::APPLYING
-            . "' AND claimed_from<>'' AND claimed_at<'" . $before . "'");
+            . "' AND claimed_from<>'' AND claimed_at<'" . ($this->clock() - $olderThanS) . "'");
     }
 
     /**
-     * Counts a step that threw for a row, and gives back its claim: a claimed row returns to
-     * the status it was claimed from, an unclaimed one keeps its status.
+     * Counts a step that threw for a row, and gives back the claim this process holds: the row
+     * returns to the status it was claimed from. One it does not hold keeps its status, also
+     * while another step applies it.
      *
      * @param int $pid The post.
      * @return int The row's failed steps so far; 0 when there is no row.
      */
     public function countFailure(int $pid): int
     {
+        if (isset($this->claims[$pid])) {
+            $where = $this->held($pid);
+            unset($this->claims[$pid]);
+            $this->db->write_query('UPDATE ' . $this->prefix . self::PENDING_TABLE
+                . " SET status=claimed_from, claimed_at='0' WHERE " . $where . " AND claimed_from<>''");
+        }
         $this->db->write_query('UPDATE ' . $this->prefix . self::PENDING_TABLE
-            . " SET apply_errors=apply_errors+1, claimed_at='0', status=CASE WHEN status='" . Status::APPLYING
-            . "' AND claimed_from<>'' THEN claimed_from ELSE status END WHERE pid='" . $pid . "'");
+            . " SET apply_errors=apply_errors+1 WHERE pid='" . $pid . "'");
         $row = $this->pending($pid);
         return $row === null ? 0 : (int)$row['apply_errors'];
     }
