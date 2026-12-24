@@ -1108,8 +1108,11 @@ final class WithdrawalTest extends ReportTestCase
         $this->forum->set(['minos_enabled' => '0']);
         self::assertSame('', $this->notice(), 'the guard: nothing else to tell');
         $during = '';
-        $this->gateway->during = [function () use (&$during): void {
+        $since = 0;
+        $before = time();
+        $this->gateway->during = [function () use (&$during, &$since): void {
             $during = $this->notice(); // what the database holds when the request dies here
+            $since = (int)$this->forum->platform()->state(Installer::LEAVING);
         }];
         if ($uninstall) {
             $this->uninstall(true);
@@ -1120,7 +1123,10 @@ final class WithdrawalTest extends ReportTestCase
         }
         self::assertStringContainsString('nie dobiegło końca', $during);
         self::assertStringContainsString('dezaktywuj wtyczkę jeszcze raz', $during);
-        self::assertStringContainsString(date('Y-m-d'), $during);
+        // The moment it kept, not the clock read again: midnight may have passed since.
+        self::assertStringContainsString(date('Y-m-d H:i', $since), $during);
+        self::assertGreaterThanOrEqual($before, $since);
+        self::assertLessThanOrEqual(time(), $since);
         if ($uninstall) {
             return;
         }
